@@ -33,6 +33,19 @@ public struct CleanupEnvironment {
     /// /Library/Caches (1777). Set by the privileged helper.
     public var requireRootOwnedParents = false
 
+    /// V0.14: how preflight asks the system; `nil` asks the real one
+    /// (tests play a Mac without Full Disk Access or with locked files).
+    public var preflightProbe: PreflightProbe?
+
+    /// Checks a plan without changing anything (V0.14) — every engine does
+    /// before it shows or runs one.
+    /// - Parameter plan: The plan as built.
+    /// - Returns: One finding per step.
+    public func preflight(_ plan: [PlannedCommand]) -> PreflightReport {
+        // Plans carry disk paths — the home is compared in the same form.
+        return Preflight(probe: preflightProbe ?? .live(runner: runner, home: home), home: disk.disk(home)).check(plan)
+    }
+
     /// Directories other users (or everyone) can write into.
     public static let userWritablePrefixes = ["/Users/", "/tmp/", "/private/tmp/", "/var/tmp/", "/private/var/tmp/",
                                               "/Volumes/", "/opt/homebrew/"]
@@ -74,6 +87,21 @@ public struct CleanupResult {
     public var analysis: UninstallAnalysis?
     public var quarantine: String?
     public var undoHint: String?
+    /// V0.14: what preflight found for `plan`, step by step; `nil` when no
+    /// plan was built (refused earlier).
+    public var preflight: PreflightReport? = nil
+
+    /// The same result carrying preflight's findings.
+    func with(_ preflight: PreflightReport) -> CleanupResult {
+        var copy = self
+        copy.preflight = preflight
+        return copy
+    }
+
+    /// The lines a dry-run adds for a plan preflight would stop.
+    static func blockedNote(_ preflight: PreflightReport) -> [String] {
+        preflight.isRunnable ? [] : ["blocked: --apply refuses this plan until that is solved"]
+    }
 
     public var auditStatus: String {
         switch status {
@@ -235,10 +263,19 @@ public struct CleanupEngine {
         // The plan uses the quarantine name it WILL have; dry-run shows it.
         let name = store.makeName(kind: "uninstall", subject: id)
         let plan = uninstallPlan(analysis: analysis, quarantine: name)
+        let preflight = environment.preflight(plan)
+        messages += preflight.messages
         guard apply else {
+            messages += CleanupResult.blockedNote(preflight)
             messages.append("dry-run: nothing moved (add --apply). Moves go to the quarantine, "
                 + "restorable with `launchkeeper quarantine restore`")
-            return finish(.planned, messages, plan: plan, analysis: analysis)
+            return finish(.planned, messages, plan: plan, analysis: analysis).with(preflight)
+        }
+        // V0.14: a step that cannot work stops the run here — before the
+        // manifest, so no entry is left behind for a move that never happened.
+        if let refusal = preflight.refusal {
+            return finish(.refused(refusal), messages + ["refused: \(refusal)"], plan: plan, analysis: analysis)
+                .with(preflight)
         }
 
         // --apply: manifest + receipt copies BEFORE the first move.
@@ -414,9 +451,15 @@ public struct CleanupEngine {
                  item.orphaned ? "move the leftover into the quarantine (restorable)"
                                : "move the plist into the quarantine (restorable)"),
         ]
+        let preflight = environment.preflight(plan)
+        messages += preflight.messages
         guard apply else {
-            return result(.planned, messages + ["dry-run: nothing moved (add --apply)"], plan: plan,
-                          undo: "launchkeeper quarantine restore <the new quarantine entry>")
+            return result(.planned, messages + CleanupResult.blockedNote(preflight)
+                          + ["dry-run: nothing moved (add --apply)"], plan: plan,
+                          undo: "launchkeeper quarantine restore <the new quarantine entry>").with(preflight)
+        }
+        if let refusal = preflight.refusal {
+            return result(.refused(refusal), messages + ["refused: \(refusal)"], plan: plan).with(preflight)
         }
         var manifest = QuarantineManifest(
             name: name, kind: "remove", createdAt: ISO8601DateFormatter().string(from: Date()),
@@ -509,8 +552,20 @@ public struct CleanupEngine {
                                                description: "move \(path.kind) (\(path.bytes) bytes)"))
                 }
             }
+            let preflight = environment.preflight(plan)
+            messages += preflight.messages
+            if preflight.needsFullDiskAccess {
+                messages.append("Full Disk Access: System Settings › Privacy & Security › Full Disk Access — "
+                    + "add the terminal (or LaunchKeeper.app), then run this again")
+            }
             guard apply else {
-                return finish(.planned, messages + ["dry-run: nothing moved (add --apply)"], plan: plan)
+                return finish(.planned, messages + CleanupResult.blockedNote(preflight)
+                              + ["dry-run: nothing moved (add --apply)"], plan: plan).with(preflight)
+            }
+            // V0.14: the run of 2026-11-01 (containers without Full Disk
+            // Access) stops here — no failed move, no quarantine entry.
+            if let refusal = preflight.refusal {
+                return finish(.refused(refusal), messages + ["refused: \(refusal)"], plan: plan).with(preflight)
             }
             var manifest = QuarantineManifest(
                 name: name, kind: "app-leftovers", createdAt: ISO8601DateFormatter().string(from: Date()),
@@ -556,7 +611,7 @@ public struct CleanupEngine {
                               plan: plan, executed: executed, quarantine: name, undo: undo)
             }
             return finish(.appliedOk, messages + ["verified: \(paths.count) path(s) in the quarantine"], plan: plan,
-                          executed: executed, quarantine: name, undo: undo)
+                          executed: executed, quarantine: name, undo: undo).with(preflight)
         }
     }
 
@@ -621,8 +676,14 @@ public struct CleanupEngine {
         guard !plan.isEmpty else {
             return finish(.refused("nothing to restore"), messages + ["refused: nothing left to move back"])
         }
+        let preflight = environment.preflight(plan)
+        messages += preflight.messages
         guard apply else {
-            return finish(.planned, messages + ["dry-run: nothing moved (add --apply)"], plan: plan)
+            return finish(.planned, messages + CleanupResult.blockedNote(preflight)
+                          + ["dry-run: nothing moved (add --apply)"], plan: plan).with(preflight)
+        }
+        if let refusal = preflight.refusal {
+            return finish(.refused(refusal), messages + ["refused: \(refusal)"], plan: plan).with(preflight)
         }
         let (executed, failure) = run(plan, timeout: environment.interactiveTimeout)
         var problems = failure.map { [$0] } ?? []
@@ -690,13 +751,22 @@ public struct CleanupEngine {
         let plan = [asUser
             ? PlannedCommand(command: rm[0], arguments: Array(rm.dropFirst()), description: description)
             : PlannedCommand(command: "/usr/bin/sudo", arguments: rm, description: description)]
-        var messages = ["\(manifest.moves.count) path(s) of \(manifest.packageIdentifier ?? manifest.kind) "
-                        + "(\(manifest.status)) would be deleted for good"]
+        // V0.14: "would be" only where nothing is deleted yet — an applied
+        // run used to say it too (seen 2026-12-13).
+        let subject = "\(manifest.moves.count) path(s) of \(manifest.packageIdentifier ?? manifest.kind) "
+            + "(\(manifest.status))"
+        var messages = [subject + (apply ? " — deleting for good" : " would be deleted for good")]
         if manifest.status == "planned" || manifest.status.hasPrefix("applied-fail") {
             messages.append("warning: this entry did not complete (\(manifest.status)) — check `quarantine restore` first")
         }
+        let preflight = environment.preflight(plan)
+        messages += preflight.messages
         guard apply else {
-            return finish(.planned, messages + ["dry-run: nothing deleted (add --apply)"], plan: plan)
+            return finish(.planned, messages + CleanupResult.blockedNote(preflight)
+                          + ["dry-run: nothing deleted (add --apply)"], plan: plan).with(preflight)
+        }
+        if let refusal = preflight.refusal {
+            return finish(.refused(refusal), messages + ["refused: \(refusal)"], plan: plan).with(preflight)
         }
         let (executed, failure) = run(plan, timeout: environment.purgeTimeout)
         if let failure {

@@ -5,6 +5,40 @@ All notable changes to this project are documented here. The format follows
 semantic versioning once 1.0 is reached. Releases up to 0.4.5 were published
 under the former name **btmctl**.
 
+## [0.14.0] — 2026-12-13
+
+### Added
+- **Preflight.** Every plan is checked step by step before it is shown or
+  run, without changing anything: file status, flags and permissions are
+  read, directories listed, launchd asked whether a job is loaded.
+  Findings per step: `needs Full Disk Access`, `needs root`, `locked`
+  (immutable or append-only flag), `already gone`, and the warning `still
+  loaded` for the plist of a job no earlier step unloads. A dry-run prints
+  the finding under its step and ends with "NOT runnable as it stands"
+  when one blocks; `--apply` refuses such a plan before the first command
+  — and before a snapshot, backup or quarantine entry is written. The run
+  of 2026-11-01 (app leftovers with containers, no Full Disk Access: 26
+  failed moves) now ends as one refusal per app with nothing changed.
+  Applies to `disable`, `enable`, `remove`, `uninstall`, `leftovers`,
+  `quarantine restore` and `quarantine purge`; `--json` carries the
+  findings as `preflight`.
+- `doctor` reports whether this terminal has Full Disk Access (also in
+  `--json` as `fullDiskAccess`).
+- Library: `Preflight`, `PreflightReport`, `PreflightFinding`,
+  `PreflightProbe`, `FullDiskAccess`; `CleanupResult.preflight` and
+  `RemediationResult.preflight`.
+
+### Changed
+- Whether macOS lets another app's container go is decided by the folder
+  (`~/Library/Containers`) and the Full Disk Access state, not by reading it: the
+  containers whose move failed on 2026-11-01 read fine without the access.
+
+### Fixed
+- `quarantine purge --apply` said "N path(s) … would be deleted for good"
+  after it had deleted them; "would be" now appears only in the dry-run.
+
+16 new tests (377 total).
+
 ## [0.13.1] — 2026-11-01
 
 ### Fixed

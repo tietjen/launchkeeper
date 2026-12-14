@@ -1,4 +1,4 @@
-# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.13.1)
+# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.14.0)
 
 > Formerly **btmctl** (releases up to v0.5.0 were published under that name). Same core, same
 > guarantees; data moved from `~/Library/Logs/btmctl` and `~/Library/Application Support/btmctl`
@@ -45,6 +45,10 @@ Remediation rules, enforced in code (not docs):
 
 - **Dry-run is the default.** `disable`/`enable`/`remove`/`restore`
   print a plan and execute nothing unless you add `--apply`.
+- **Preflight before the first step (V0.14).** Every plan is checked step
+  by step without changing anything — see [Preflight](#preflight-v014). A
+  dry-run shows what it found; `--apply` refuses a plan with a step that
+  cannot work, before a snapshot or quarantine entry is written.
 - **A single gate, no bypass flag.** `com.apple.*` labels and anything
   under `/System` are refused by construction — there is no `--force`
   that reaches them. The gate is an allowlist, not a denylist, and for
@@ -741,8 +745,73 @@ logs in `/Library`. This is user data, so the bar is the highest in the tool:
 
 `leftovers <bundle-id>` re-checks that one id and moves every path into the
 quarantine — as you for `~/Library`, via sudo for `/Library`. Containers of
-other apps can need *App Data* or Full Disk Access for your terminal; the
-verification names what did not move.
+other apps need Full Disk Access for your terminal: since V0.14 the plan
+says so before anything runs (see [Preflight](#preflight-v014)), and
+`--apply` moves nothing until the access is there.
+
+### Preflight (V0.14)
+
+A plan used to be executed to find out whether it works. One run of app
+leftovers without Full Disk Access produced 26 failed moves that way. Now
+every plan — `disable`, `enable`, `remove`, `uninstall`, `leftovers`,
+`quarantine restore`, `quarantine purge` — is checked first. The check
+changes nothing: it reads file status, flags and permissions, lists
+directories and asks launchd whether a job is loaded.
+
+| Finding | Meaning | Blocks `--apply` |
+|---|---|---|
+| `needs Full Disk Access` | the step moves, deletes or creates something in `~/Library/Containers` and this terminal has no Full Disk Access — or, without that access, macOS answers "Operation not permitted" for the folder | yes |
+| `needs root` | the step runs as you, but the place can only be changed by root | yes |
+| `locked` | the file or its folder carries an immutable or append-only flag (`uchg`, `schg`, …) — not even root moves it. For `rm` through sudo only system flags (`schg`, `sappnd`) count, on the target and inside the tree: root's `rm` lifts user flags itself | yes |
+| `already gone` | the path is not there anymore | yes |
+| `still loaded` | the step takes away the plist of a job launchd still has loaded, and no earlier step of the plan unloads it | no — a warning |
+
+```
+$ launchkeeper leftovers com.vendor.app
+plan:
+  1. /bin/mkdir -p -- …/quarantine/2026-12-13-130023Z-leftovers-com.vendor.app/files/Users/you/Library/Containers
+      quarantine directory
+  2. /bin/mv -- /Users/you/Library/Containers/com.vendor.app …
+      move container (36161 bytes)
+      ✗ needs Full Disk Access: macOS does not let this process move or change /Users/you/Library/Containers/com.vendor.app
+  …
+  blocked: --apply refuses this plan until that is solved
+NOT runnable as it stands — see the marked step(s)
+```
+
+With `--apply` the same plan ends as `REFUSED — preflight: needs Full Disk
+Access — 1 of 4 step(s) cannot run, nothing changed`; no command runs and
+no quarantine entry is created. `--json` carries the findings as
+`preflight`, one string per planned step (`"ok"` or the reason).
+
+Limits, stated plainly:
+
+- The check sees what can be established without touching anything. A
+  step can still fail for a reason it cannot see (a full disk, a file
+  that changes between check and run); the verification after the run
+  reports that as before.
+- Full Disk Access is judged for the process that runs the tool — the
+  terminal for the CLI. `launchkeeper doctor` prints the state. The probe
+  lists `/Library/Application Support/com.apple.TCC`, which macOS opens
+  only with Full Disk Access; it reads no file from it.
+- Whether macOS lets a container go cannot be asked by reading it: the
+  containers whose move macOS refused read fine without the access. The
+  folder (`~/Library/Containers`) decides, together with the access
+  state. When the state cannot be determined, the step is allowed to try.
+  If you gave your terminal only *App Data* access and macOS would let
+  the move through, the plan is blocked all the same — Full Disk Access
+  is the one state the check can read.
+- Other protected folders (`Group Containers`, `Mail`, `Messages`,
+  `Safari`) are not judged by name: their protection differs between
+  macOS versions. A step there is blocked only when macOS answers
+  "Operation not permitted" while the folder is examined.
+- "Operation not permitted" under System Integrity Protection (`/System`,
+  `/Library/Apple`) is not taken for missing Full Disk Access; such a
+  step is left to try and report itself.
+- Steps behind `sudo` are checked for missing paths and locks only; what
+  root may do is not judged from the user's side.
+- Only the file steps the engines plan (`mkdir -p`, `mv`, `rm`, `cp`, with
+  `--` before the paths) are looked at; every other step counts as fine.
 
 ## Watch (V0.9)
 

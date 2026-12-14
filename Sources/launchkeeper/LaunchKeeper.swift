@@ -341,21 +341,36 @@ struct DoctorCommand: ParsableCommand {
         var warnings: [String]
         var orphanCount: Int
         var orphans: [BackgroundItem]
+        /// V0.14: granted | denied | unknown — for the terminal this runs in.
+        var fullDiskAccess: String
+    }
+
+    /// The Full Disk Access line of the report (V0.14).
+    private static func accessLine(_ access: FullDiskAccess) -> String {
+        switch access {
+        case .granted: return "Full Disk Access: granted to this terminal"
+        case .denied:
+            return "Full Disk Access: NOT granted to this terminal — moving containers of other apps "
+                + "(leftovers) is refused until it is (System Settings › Privacy & Security › Full Disk Access)"
+        case .unknown: return "Full Disk Access: could not be determined"
+        }
     }
 
     mutating func run() throws {
         let report = try runScan()
+        let access = FullDiskAccess.status()
         if json {
             let orphans = report.items.filter { $0.orphaned }
             print(try JSONRenderer.encode(DoctorJSON(
                 checks: report.checks, warnings: report.warnings,
-                orphanCount: orphans.count, orphans: orphans)))
+                orphanCount: orphans.count, orphans: orphans, fullDiskAccess: access.rawValue)))
             return
         }
         print("launchkeeper doctor — read-only checks")
         for check in report.checks {
             print("  . \(check)")
         }
+        print("  \(access == .denied ? "!" : ".") \(Self.accessLine(access))")
         if report.warnings.isEmpty {
             print("  no warnings")
         } else {
@@ -755,6 +770,19 @@ struct QuarantinePurgeCommand: ParsableCommand {
     }
 }
 
+/// Prints preflight's finding under a plan step (V0.14): "✗" blocks, "!" warns.
+private func printFinding(_ preflight: PreflightReport?, step index: Int) {
+    guard let preflight, index < preflight.findings.count, let text = preflight.findings[index].text else { return }
+    print("      \(preflight.findings[index].blocks ? "✗" : "!") \(text)")
+}
+
+/// `true` for a "preflight: step N — …" line whose finding already stands under its step.
+private func isShownFinding(_ line: String, shownSteps: Int) -> Bool {
+    guard line.hasPrefix("preflight: step ") else { return false }
+    let number = line.dropFirst("preflight: step ".count).prefix(while: \.isNumber)
+    return (Int(number) ?? .max) <= shownSteps
+}
+
 private func printCleanup(_ result: CleanupResult, engine: CleanupEngine, list: Bool, json: Bool) throws {
     if json {
         struct PathJSON: Codable { var path: String; var kind: String; var status: String; var detail: String? }
@@ -771,6 +799,8 @@ private func printCleanup(_ result: CleanupResult, engine: CleanupEngine, list: 
             var paths: [PathJSON]?
             var undo: String?
             var auditPath: String
+            /// V0.14: one finding per planned step ("ok" or the reason).
+            var preflight: [String]?
         }
         print(try JSONRenderer.encode(CleanupJSON(
             operation: result.operation, target: result.target, status: result.auditStatus,
@@ -780,7 +810,8 @@ private func printCleanup(_ result: CleanupResult, engine: CleanupEngine, list: 
             paths: result.analysis?.paths.map {
                 PathJSON(path: $0.path, kind: $0.kind.rawValue, status: $0.status.label, detail: $0.status.detail)
             },
-            undo: result.undoHint, auditPath: engine.audit.url.path)))
+            undo: result.undoHint, auditPath: engine.audit.url.path,
+            preflight: result.preflight?.findings.map { $0.text ?? "ok" })))
     } else {
         if let analysis = result.analysis {
             print("\(analysis.packageIdentifier) \(analysis.version ?? "")")
@@ -821,10 +852,14 @@ private func printCleanup(_ result: CleanupResult, engine: CleanupEngine, list: 
             for (index, command) in result.plan.enumerated() where index < 30 || list {
                 print("  \(index + 1). \(command.display.count > 240 ? String(command.display.prefix(240)) + " …" : command.display)")
                 print("      \(command.description)")
+                printFinding(result.preflight, step: index)
             }
             if result.plan.count > 30 && !list { print("  … \(result.plan.count - 30) more steps (--list)") }
-            for line in result.messages { print("  \(line)") }
-            print("execute for real with: --apply")
+            // The findings stand under their steps; beyond step 30 the lines do it.
+            let shown = list ? result.plan.count : min(result.plan.count, 30)
+            for line in result.messages where !isShownFinding(line, shownSteps: shown) { print("  \(line)") }
+            print(result.preflight?.isRunnable == false
+                  ? "NOT runnable as it stands — see the marked step(s)" : "execute for real with: --apply")
         case .appliedOk:
             print("applied (\(result.executed.count) command(s)), verified afterwards.")
             for line in result.messages { print("  \(line)") }
@@ -881,12 +916,15 @@ private func performRemediation(operation: RemediationOperation, targets: [Strin
             var notes: [String]
             var undo: String?
             var auditPath: String
+            /// V0.14: one finding per planned step ("ok" or the reason).
+            var preflight: [String]?
         }
         let rows = results.map { result in
             RemediationJSON(operation: operation.rawValue, target: result.target,
                             status: result.auditStatus, applied: result.executed,
                             planned: result.plan.map { $0.display }, notes: result.messages,
-                            undo: result.undoHint, auditPath: engine.audit.url.path)
+                            undo: result.undoHint, auditPath: engine.audit.url.path,
+                            preflight: result.preflight?.findings.map { $0.text ?? "ok" })
         }
         // One target keeps the pre-V0.11 shape (an object); several print an array.
         if rows.count == 1 { print(try JSONRenderer.encode(rows[0])) } else { print(try JSONRenderer.encode(rows)) }
@@ -913,14 +951,17 @@ private func printRemediation(_ result: RemediationResult) {
         for (index, command) in result.plan.enumerated() {
             print("  \(index + 1). \(command.display)")
             print("      \(command.description)")
+            printFinding(result.preflight, step: index)
         }
-        for line in result.messages where !line.hasPrefix("dry-run: nothing executed") {
+        for line in result.messages where !line.hasPrefix("dry-run: nothing executed")
+            && !isShownFinding(line, shownSteps: result.plan.count) {
             print("  \(line)")
         }
         if let undo = result.undoHint {
             print("\nundo later with: \(undo)")
         }
-        print("execute for real with: --apply")
+        print(result.preflight?.isRunnable == false
+              ? "NOT runnable as it stands — see the marked step(s)" : "execute for real with: --apply")
     case .appliedOk:
         print("applied (\(result.executed.count) command(s)), verified after execution:")
         for line in result.executed { print("  ok  \(line)") }
@@ -1245,7 +1286,7 @@ struct LaunchKeeper: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "launchkeeper",
         abstract: """
-        Background-service inventory + app correlation + gated remediation + cleanup + watch (V0.12.1).
+        Background-service inventory + app correlation + gated remediation + cleanup + watch (V0.14.0).
 
         Dry-run is the default: disable/enable/remove/restore only show a plan
         unless --apply is given. `remove` deletes only an orphaned launch
@@ -1256,7 +1297,7 @@ struct LaunchKeeper: ParsableCommand {
         match a package's bill of materials into a quarantine — restorable;
         `quarantine purge` is the one real deletion.
         """,
-        version: "0.13.1",
+        version: "0.14.0",
         subcommands: [ListCommand.self, InspectCommand.self, DoctorCommand.self, ReceiptsCommand.self,
                       SnapshotCommand.self, DiffCommand.self,
                       BackgroundCommand.self,
