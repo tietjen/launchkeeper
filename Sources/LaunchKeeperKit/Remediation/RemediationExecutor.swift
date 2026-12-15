@@ -106,6 +106,8 @@ public struct RemediationResult {
     /// V0.14: what preflight found for `plan`, step by step; `nil` when no
     /// plan was built.
     public var preflight: PreflightReport? = nil
+    /// V0.15: the quarantine entry this run created, when it moved something there.
+    public var quarantine: String? = nil
 
     public var auditStatus: String {
         switch status {
@@ -333,11 +335,15 @@ extension RemediationExecutor {
 public struct RemediationEngine {
     public var environment: RemediationEnvironment
     public var audit: AuditLog
+    /// V0.15: where real runs (`apply`) are recorded for the history; `nil`
+    /// records nothing (see `CleanupEngine.history`).
+    public var history: HistoryStore?
 
     public init(environment: RemediationEnvironment = RemediationEnvironment(),
-                audit: AuditLog? = nil) {
+                audit: AuditLog? = nil, history: HistoryStore? = nil) {
         self.environment = environment
         self.audit = audit ?? AuditLog(directory: LaunchKeeperPaths.logs(home: environment.home))
+        self.history = history
     }
 
     /// The scan every remediation resolves against: the SAME item set `list`
@@ -380,14 +386,21 @@ public struct RemediationEngine {
                     apply: Bool, now: Bool = false, allowWorking: Bool = false,
                     in report: ScanReport) -> RemediationResult {
 
+        // The entry's stable key once the needle resolved — the history
+        // carries it, so a caller can find "its" record again.
+        var resolvedKey: String?
         func finish(_ status: RemediationStatus, target: String, messages: [String],
                     plan: [PlannedCommand] = [], executed: [String] = [],
-                    undo: String? = nil, preflight: PreflightReport? = nil) -> RemediationResult {
+                    undo: String? = nil, preflight: PreflightReport? = nil,
+                    quarantine: String? = nil) -> RemediationResult {
             var result = RemediationResult(operation: operation, target: target,
                                            status: status, messages: messages,
                                            plan: plan, executed: executed, undoHint: undo)
             result.preflight = preflight
+            result.quarantine = quarantine
             audit.append(operation: operation.rawValue, target: target, status: result.auditStatus)
+            history?.record(action: operation.rawValue, target: target, status: status, apply: apply,
+                            quarantine: quarantine, key: resolvedKey)
             return result
         }
 
@@ -413,6 +426,7 @@ public struct RemediationEngine {
             return finish(.refused("ambiguous: \(needle)"), target: needle,
                           messages: ["ambiguous '\(needle)' (\(candidates.count) matches):"] + candidates)
         case .unique(let item):
+            resolvedKey = item.key
             if environment.systemScopeOnly, let reason = Self.userScopeReason(item, home: environment.home) {
                 return finish(.refused(reason), target: item.label ?? item.key, messages: ["refused: \(reason)"])
             }
@@ -436,7 +450,8 @@ public struct RemediationEngine {
                     let cleanup = CleanupEngine(environment: environment.cleanupEnvironment(), audit: audit)
                     let moved = cleanup.quarantineItem(item, apply: apply)
                     return finish(moved.status, target: target, messages: moved.messages, plan: moved.plan,
-                                  executed: moved.executed, undo: moved.undoHint, preflight: moved.preflight)
+                                  executed: moved.executed, undo: moved.undoHint, preflight: moved.preflight,
+                                  quarantine: moved.quarantine)
                 }
 
                 // Config-file switches (V0.7): the plan depends on the source
@@ -492,7 +507,7 @@ public struct RemediationEngine {
                         let working = removeWorking(item, apply: apply, audit: audit)
                         return finish(working.status, target: target, messages: working.messages,
                                       plan: working.plan, executed: working.executed, undo: working.undo,
-                                      preflight: working.preflight)
+                                      preflight: working.preflight, quarantine: working.quarantine)
                     }
                 }
 
@@ -586,6 +601,7 @@ public struct RemediationEngine {
                                            status: .refused("stopped before this entry"),
                                            messages: ["the batch was stopped — nothing ran for this entry"],
                                            plan: [], executed: [], undoHint: nil)
+                // Stopped before it started: no run, so no history (the audit line stays).
                 audit.append(operation: request.operation.rawValue, target: request.target, status: result.auditStatus)
             } else if let key, !seen.insert(key).inserted {
                 result = RemediationResult(operation: request.operation, target: request.target,
@@ -593,6 +609,8 @@ public struct RemediationEngine {
                                            messages: ["one action per entry and batch — the scan would be stale for a second one"],
                                            plan: [], executed: [], undoHint: nil)
                 audit.append(operation: request.operation.rawValue, target: request.target, status: result.auditStatus)
+                history?.record(action: request.operation.rawValue, target: request.target, status: result.status,
+                                apply: apply, key: key)
             } else {
                 result = run(operation: request.operation, target: request.target, apply: apply,
                              now: request.now, allowWorking: request.allowWorking, in: report)
@@ -812,14 +830,14 @@ public struct RemediationEngine {
     /// Both halves verify; the move only runs when the disable verified.
     private func removeWorking(_ item: BackgroundItem, apply: Bool, audit: AuditLog)
         -> (status: RemediationStatus, messages: [String], plan: [PlannedCommand], executed: [String], undo: String?,
-            preflight: PreflightReport?) {
+            preflight: PreflightReport?, quarantine: String?) {
         let label = item.label ?? item.key
         let disablePlan = RemediationPlanner.plan(operation: .disable, item: item, uid: environment.uid, now: false,
                                                   systemDirPrefixes: environment.systemDirPrefixes)
         let cleanup = CleanupEngine(environment: environment.cleanupEnvironment(), audit: audit)
         let preview = cleanup.quarantineItem(item, apply: false)
         guard case .planned = preview.status else {
-            return (preview.status, preview.messages, [], [], nil, nil)
+            return (preview.status, preview.messages, [], [], nil, nil, nil)
         }
         // V0.14: preflight judges the WHOLE plan — the move alone would warn
         // about a loaded job that the disable half unloads first.
@@ -834,23 +852,23 @@ public struct RemediationEngine {
         guard apply else {
             messages += CleanupResult.blockedNote(preflight)
             messages.append("dry-run: nothing executed (add --apply to execute)")
-            return (.planned, messages, disablePlan + preview.plan, [], undoText, preflight)
+            return (.planned, messages, disablePlan + preview.plan, [], undoText, preflight, nil)
         }
         // Blocked (a locked plist, say): refuse before the disable half, or
         // the entry would end up disabled and still in place.
         if let refusal = preflight.refusal {
-            return (.refused(refusal), messages + ["refused: \(refusal)"], disablePlan + preview.plan, [], nil, preflight)
+            return (.refused(refusal), messages + ["refused: \(refusal)"], disablePlan + preview.plan, [], nil, preflight, nil)
         }
         let executor = RemediationExecutor(runner: environment.runner, uid: environment.uid,
                                            fileManager: environment.fileManager)
         let disabled = executor.execute(disablePlan, operation: .disable, item: item)
         guard case .appliedOk = disabled.status else {
             return (disabled.status, messages + disabled.messages + ["nothing moved — the entry was not disabled"],
-                    disablePlan + preview.plan, disabled.executed, "launchkeeper enable \(label)", preflight)
+                    disablePlan + preview.plan, disabled.executed, "launchkeeper enable \(label)", preflight, nil)
         }
         let moved = cleanup.quarantineItem(item, apply: true)
         let undo = moved.undoHint.map { $0 + " && launchkeeper enable \(label)" } ?? "launchkeeper enable \(label)"
         return (moved.status, messages + disabled.messages + moved.messages, disablePlan + moved.plan,
-                disabled.executed + moved.executed, undo, preflight)
+                disabled.executed + moved.executed, undo, preflight, moved.quarantine)
     }
 }

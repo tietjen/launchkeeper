@@ -5,6 +5,33 @@ All notable changes to this project are documented here. The format follows
 semantic versioning once 1.0 is reached. Releases up to 0.4.5 were published
 under the former name **btmctl**.
 
+## [0.15.0] — 2026-12-15
+
+### Added
+- **History.** `launchkeeper history` lists what was really done: every run
+  with `--apply` — executed, failed or refused — newest first, with
+  `--days`, `--action`, `--outcome` and `--json`. Dry-runs are not history;
+  the audit log keeps them as before. Records are one JSON line each in
+  `~/Library/Application Support/launchkeeper/history/<yyyy-MM>.jsonl`
+  (one file per month, mode 0600) and carry time, tool (`cli`, `app`,
+  `helper`), action, target, outcome, the failure or refusal reason, the
+  quarantine entry and the entry's stable key. Kept for 12 months;
+  `history --keep-months N` changes that (0 = everything). Whole months are
+  removed, no file is rewritten.
+- The engines write the record themselves next to the audit line, for
+  `disable`, `enable`, `remove`, `uninstall`, `leftovers`, `quarantine
+  restore` and `quarantine purge`; the CLI adds `restore` and `resetbtm`.
+  Root writes nothing into a home: the LaunchKeeper app records what its
+  helper ran, and a run started with `sudo launchkeeper … --apply` says on
+  stderr that it is not recorded. An entry a stopped batch never reached
+  is no history.
+- Library: `HistoryStore`, `HistoryRecord`, `HistoryOutcome`, `HistoryPage`,
+  `LaunchKeeperPaths.history(home:)`; `CleanupEngine.history` and
+  `RemediationEngine.history` (off unless a store is passed);
+  `RemediationResult.quarantine`.
+
+10 new tests (387 total).
+
 ## [0.14.0] — 2026-12-13
 
 ### Added

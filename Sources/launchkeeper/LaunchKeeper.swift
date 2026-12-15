@@ -475,7 +475,7 @@ struct UninstallCommand: ParsableCommand {
     var json = false
 
     mutating func run() throws {
-        let engine = CleanupEngine()
+        let engine = CleanupEngine(history: cliHistory())
         let result = engine.uninstall(packageIdentifier: packageIdentifier, apply: apply, verifyAsRoot: verifyAsRoot)
         try printCleanup(result, engine: engine, list: list, json: json)
     }
@@ -627,6 +627,103 @@ struct WatchLog {
     }
 }
 
+/// The CLI's history store. As root nothing is recorded (root writes nothing
+/// into a home) — a real run says so once, on stderr, instead of leaving a
+/// silent gap in the history.
+func cliHistory() -> HistoryStore {
+    if geteuid() == 0, CommandLine.arguments.contains("--apply"), !rootHistoryNoteShown {
+        rootHistoryNoteShown = true
+        FileHandle.standardError.write(Data("note: running as root — this run is not recorded in the history\n".utf8))
+    }
+    return HistoryStore(tool: "cli")
+}
+nonisolated(unsafe) private var rootHistoryNoteShown = false
+
+struct HistoryCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "history",
+        abstract: """
+        What launchkeeper really did (V0.15): every run with --apply, newest first.
+
+        Dry-runs are not history — they stay in the audit log. Runs of the
+        LaunchKeeper app are listed too. A run started as root (sudo
+        launchkeeper …) is not recorded: root writes nothing into a home.
+        Kept for 12 months unless --keep-months says otherwise (0 = keep
+        everything).
+        """)
+
+    @Option(name: .customLong("days"), help: "only the last N days (default 30; 0 = everything kept)")
+    var days: Int = 30
+    @Option(name: .customLong("action"), help: "only this action, e.g. remove, leftovers, quarantine-purge")
+    var action: String?
+    @Option(name: .customLong("outcome"), help: "only this outcome: ok, failed or refused")
+    var outcome: String?
+    @Option(name: .customLong("keep-months"), help: "set how many months are kept (0 = everything) and exit")
+    var keepMonths: Int?
+    @Flag(name: .customLong("json"), help: "machine-readable output")
+    var json = false
+
+    func run() throws {
+        let store = HistoryStore(tool: "cli")
+        if let keepMonths {
+            if let failure = store.setKeepMonths(keepMonths) {
+                FileHandle.standardError.write(Data((failure + "\n").utf8))
+                throw ExitCode(1)
+            }
+            print(keepMonths == 0 ? "history: everything is kept" : "history: kept for \(keepMonths) month(s)")
+            return
+        }
+        guard days >= 0 else { throw ValidationError("--days must not be negative") }
+        var wanted: HistoryOutcome?
+        if let outcome {
+            guard let parsed = HistoryOutcome(rawValue: outcome) else {
+                throw ValidationError("--outcome is ok, failed or refused")
+            }
+            wanted = parsed
+        }
+        let since = days == 0 ? nil : Date().addingTimeInterval(-Double(days) * 86_400)
+        let page = store.read(since: since)
+        let records = page.records.filter {
+            (action == nil || $0.action == action) && (wanted == nil || $0.outcome == wanted)
+        }
+        if json {
+            struct HistoryJSON: Codable {
+                var records: [HistoryRecord]
+                var unreadableLines: Int
+                var keepMonths: Int
+                var directory: String
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            print(String(decoding: try encoder.encode(HistoryJSON(
+                records: records, unreadableLines: page.unreadableLines, keepMonths: store.keepMonths,
+                directory: store.directory)), as: UTF8.self))
+            return
+        }
+        if records.isEmpty {
+            print(days == 0 ? "no history yet" : "nothing in the last \(days) day(s)")
+        }
+        let formatter = DateFormatter()
+        // Fixed format: the user's calendar and locale must not change the digits.
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        for record in records {
+            let mark: String
+            switch record.outcome {
+            case .ok: mark = "ok     "
+            case .failed: mark = "FAILED "
+            case .refused: mark = "refused"
+            }
+            print("\(formatter.string(from: record.time))  \(mark)  \(record.action)  \(record.target)  [\(record.tool)]")
+            if let detail = record.detail { print("      \(detail)") }
+            if let quarantine = record.quarantine { print("      quarantine: \(quarantine)") }
+        }
+        if page.unreadableLines > 0 { print("\(page.unreadableLines) unreadable line(s) skipped") }
+        print("history: \(store.directory)")
+    }
+}
+
 struct LeftoversCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "leftovers",
@@ -651,7 +748,7 @@ struct LeftoversCommand: ParsableCommand {
     var json = false
 
     mutating func run() throws {
-        let engine = CleanupEngine()
+        let engine = CleanupEngine(history: cliHistory())
         let sources = liveAppPresenceSources()
         if let id = bundleIdentifier {
             try printCleanup(engine.removeAppLeftovers(bundleIdentifier: id, sources: sources, apply: apply),
@@ -720,7 +817,7 @@ struct QuarantineListCommand: ParsableCommand {
     var json = false
 
     mutating func run() throws {
-        let engine = CleanupEngine()
+        let engine = CleanupEngine(history: cliHistory())
         let entries = engine.listAll()   // V0.12: the user's and the root-owned quarantine
         if json { print(try JSONRenderer.encode(entries)); return }
         guard !entries.isEmpty else {
@@ -748,7 +845,7 @@ struct QuarantineRestoreCommand: ParsableCommand {
     var json = false
 
     mutating func run() throws {
-        let engine = CleanupEngine()
+        let engine = CleanupEngine(history: cliHistory())
         try printCleanup(engine.restore(name: name, apply: apply), engine: engine, list: false, json: json)
     }
 }
@@ -765,7 +862,7 @@ struct QuarantinePurgeCommand: ParsableCommand {
     var json = false
 
     mutating func run() throws {
-        let engine = CleanupEngine()
+        let engine = CleanupEngine(history: cliHistory())
         try printCleanup(engine.purge(name: name, apply: apply), engine: engine, list: false, json: json)
     }
 }
@@ -886,7 +983,7 @@ private func printCleanup(_ result: CleanupResult, engine: CleanupEngine, list: 
 /// happened in LaunchKeeperKit (gate/plan/executor); this only renders and audits.
 private func performRemediation(operation: RemediationOperation, targets: [String],
                                 apply: Bool, now: Bool, json: Bool, allowWorking: Bool = false) throws {
-    let engine = RemediationEngine()
+    let engine = RemediationEngine(history: cliHistory())
     let results: [RemediationResult]
     if targets.count == 1 {
         results = [engine.run(operation: operation, target: targets[0], apply: apply, now: now,
@@ -1093,11 +1190,21 @@ struct RestoreCommand: ParsableCommand {
         switch service.restore(name: name, apply: apply) {
         case .failure(let message):
             audit.append(operation: "restore", target: name, status: "refused(\(message))")
+            cliHistory().record(action: "restore", target: name, status: .refused("\(message)"), apply: apply)
             print("restore failed: \(message)")
             throw ExitCode(1)
 
         case .success(let report):
             audit.append(operation: "restore", target: name, status: report.auditStatus)
+            // Every file refused: nothing changed, so a refusal, not a failure.
+            let problems = report.refused.count + report.failed.count
+            let nothingChanged = report.restored.isEmpty && report.failed.isEmpty && !report.refused.isEmpty
+            cliHistory().record(
+                action: "restore", target: name,
+                status: problems == 0 ? .appliedOk
+                    : nothingChanged ? .refused("\(problems) file(s) refused")
+                    : .appliedFailed("\(problems) file(s) not restored"),
+                apply: apply)
             if json {
                 struct RestoreJSON: Codable {
                     var name: String
@@ -1224,6 +1331,16 @@ struct ResetBtmCommand: ParsableCommand {
         case .dryRun:
             audit.append(operation: "resetbtm", target: "btm-database", status: "planned")
         }
+        let history = cliHistory()
+        switch outcome {
+        case .applied:
+            history.record(action: "resetbtm", target: "btm-database", status: .appliedOk, apply: true)
+        case .appliedFailed(let detail, _, _):
+            history.record(action: "resetbtm", target: "btm-database", status: .appliedFailed(detail), apply: true)
+        case .refused(let reason):
+            history.record(action: "resetbtm", target: "btm-database", status: .refused(reason), apply: apply)
+        case .dryRun: break
+        }
 
         if json {
             struct ResetJSON: Codable {
@@ -1286,7 +1403,7 @@ struct LaunchKeeper: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "launchkeeper",
         abstract: """
-        Background-service inventory + app correlation + gated remediation + cleanup + watch (V0.14.0).
+        Background-service inventory + app correlation + gated remediation + cleanup + watch (V0.15.0).
 
         Dry-run is the default: disable/enable/remove/restore only show a plan
         unless --apply is given. `remove` deletes only an orphaned launch
@@ -1297,7 +1414,7 @@ struct LaunchKeeper: ParsableCommand {
         match a package's bill of materials into a quarantine — restorable;
         `quarantine purge` is the one real deletion.
         """,
-        version: "0.14.0",
+        version: "0.15.0",
         subcommands: [ListCommand.self, InspectCommand.self, DoctorCommand.self, ReceiptsCommand.self,
                       SnapshotCommand.self, DiffCommand.self,
                       BackgroundCommand.self,
@@ -1305,6 +1422,7 @@ struct LaunchKeeper: ParsableCommand {
                       BackupCommand.self, RestoreCommand.self,
                       RemoveCommand.self, ResetBtmCommand.self,
                       UninstallCommand.self, LeftoversCommand.self, QuarantineCommand.self,
+                      HistoryCommand.self,
                       WatchCommand.self],
         defaultSubcommand: ListCommand.self
     )

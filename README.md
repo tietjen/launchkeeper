@@ -1,4 +1,4 @@
-# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.14.0)
+# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.15.0)
 
 > Formerly **btmctl** (releases up to v0.5.0 were published under that name). Same core, same
 > guarantees; data moved from `~/Library/Logs/btmctl` and `~/Library/Application Support/btmctl`
@@ -677,7 +677,7 @@ There are two quarantines and two sets of snapshots, by who wrote them:
 
 | tree | written by | holds |
 |---|---|---|
-| `~/Library/Application Support/launchkeeper/` | the CLI, as you (moves that need root go through `sudo`) | `quarantine/`, `backups/`, `config-snapshots/`, `btm-snapshots/`, `inventory/` |
+| `~/Library/Application Support/launchkeeper/` | the CLI, as you (moves that need root go through `sudo`) | `quarantine/`, `backups/`, `config-snapshots/`, `btm-snapshots/`, `inventory/`, `history/` (V0.15) |
 | `/Library/Application Support/launchkeeper/` | only the LaunchKeeper app's privileged helper (root) | `quarantine/`, `backups/`, `config-snapshots/` |
 
 Root never keeps its bookkeeping in a user's home: any process of that user
@@ -812,6 +812,56 @@ Limits, stated plainly:
   root may do is not judged from the user's side.
 - Only the file steps the engines plan (`mkdir -p`, `mv`, `rm`, `cp`, with
   `--` before the paths) are looked at; every other step counts as fine.
+
+### History (V0.15)
+
+`launchkeeper history` lists what launchkeeper really did: every run with
+`--apply`, newest first — executed, failed or refused. Dry-runs are not
+history, and neither is an entry a stopped batch never reached; both stay in
+the audit log (`operations.log`), which keeps one text line for every path.
+A run started as root (`sudo launchkeeper …`) is not recorded either — it
+says so on stderr. Runs of the LaunchKeeper app and its helper are listed
+too (`[app]`, `[helper]`).
+
+```
+$ launchkeeper history --days 7
+2026-12-15 11:42  ok       leftovers  app:org.vim.MacVim  [cli]
+      quarantine: 2026-12-15-104211Z-leftovers-org.vim.MacVim
+2026-12-15 11:40  refused  remove  gui/501/com.vendor.agent /Users/…/com.vendor.agent.plist  [app]
+      preflight: a file is locked — 1 of 1 step(s) cannot run, nothing changed
+history: /Users/you/Library/Application Support/launchkeeper/history
+```
+
+| Option | Effect |
+|---|---|
+| `--days N` | only the last N days (default 30; `0` = everything kept) |
+| `--action X` | only this action: `disable`, `enable`, `remove`, `uninstall`, `leftovers`, `quarantine-restore`, `quarantine-purge`, `restore`, `resetbtm` |
+| `--outcome X` | only `ok`, `failed` or `refused` |
+| `--json` | records with all fields (`id`, `time`, `tool`, `action`, `target`, `outcome`, `detail`, `quarantine`, `key`) |
+| `--keep-months N` | set the retention and exit (`0` = keep everything; default 12) |
+
+How it is kept:
+
+- One JSON object per line in
+  `~/Library/Application Support/launchkeeper/history/<yyyy-MM>.jsonl`, one
+  file per month (UTC), readable for the user only. The retention removes
+  whole months and never rewrites a file; it runs when a new month's file is
+  started and when `--keep-months` changes. `settings.json` in the same
+  folder holds the retention, shared by the CLI and the app; while that file
+  exists but cannot be read, nothing is removed (it may have said "keep
+  everything").
+- The engines write the record themselves, right where they write the audit
+  line — so nothing depends on who called them.
+- Root never writes there: a history lives in a home, where any process of
+  that user could swap a directory between root's check and root's write
+  (the rule behind the root-owned tree since V0.12). What the app's
+  privileged helper runs is recorded by the app, which is told the result.
+- A lost history line never fails the run it describes. Lines that are no
+  record (a torn write, a foreign edit) are skipped and counted, not
+  repaired.
+- The folder must be a real directory of the user (it is closed to others
+  before a write), the month file a regular file: a link or a FIFO in either
+  place is neither followed nor waited for.
 
 ## Watch (V0.9)
 

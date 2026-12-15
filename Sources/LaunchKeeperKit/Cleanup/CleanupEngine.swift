@@ -116,10 +116,17 @@ public struct CleanupResult {
 public struct CleanupEngine {
     public var environment: CleanupEnvironment
     public var audit: AuditLog
+    /// V0.15: where real runs (`apply`) are recorded for the history; `nil`
+    /// records nothing. The caller decides — the CLI and the app pass their
+    /// store, the privileged helper passes none (root keeps no bookkeeping
+    /// in a home; the app records what the helper reports).
+    public var history: HistoryStore?
 
-    public init(environment: CleanupEnvironment = CleanupEnvironment(), audit: AuditLog? = nil) {
+    public init(environment: CleanupEnvironment = CleanupEnvironment(), audit: AuditLog? = nil,
+                history: HistoryStore? = nil) {
         self.environment = environment
         self.audit = audit ?? AuditLog(directory: LaunchKeeperPaths.logs(home: environment.home))
+        self.history = history
     }
 
     public var store: QuarantineStore {
@@ -183,6 +190,8 @@ public struct CleanupEngine {
                                        quarantine: quarantine, undoHint: undo)
             audit.append(operation: "uninstall", target: target + (quarantine.map { " → \($0)" } ?? ""),
                          status: result.auditStatus)
+            history?.record(action: "uninstall", target: target, status: status, apply: apply, quarantine: quarantine,
+                            key: target)
             return result
         }
         if case .denied(let reason) = Self.evaluatePackage(id) {
@@ -507,6 +516,8 @@ public struct CleanupEngine {
                                        undoHint: undo)
             audit.append(operation: "leftovers", target: target + (quarantine.map { " → \($0)" } ?? ""),
                          status: result.auditStatus)
+            history?.record(action: "leftovers", target: target, status: status, apply: apply, quarantine: quarantine,
+                            key: target)
             return result
         }
         guard AppLeftoverLocations.isBundleIdentifier(id), !AppLeftoverLocations.isExcluded(id) else {
@@ -625,6 +636,8 @@ public struct CleanupEngine {
                                        messages: messages, plan: plan, executed: executed, analysis: nil,
                                        quarantine: name, undoHint: nil)
             audit.append(operation: "quarantine-restore", target: name, status: result.auditStatus)
+            history?.record(action: "quarantine-restore", target: target, status: status, apply: apply, quarantine: name,
+                            key: target)
             return result
         }
         guard let store = locate(name), var manifest = store.load(name) else {
@@ -723,6 +736,8 @@ public struct CleanupEngine {
                                        messages: messages, plan: plan, executed: executed, analysis: nil,
                                        quarantine: name, undoHint: nil)
             audit.append(operation: "quarantine-purge", target: name, status: result.auditStatus)
+            history?.record(action: "quarantine-purge", target: target, status: status, apply: apply, quarantine: name,
+                            key: target)
             return result
         }
         guard let store = locate(name), let manifest = store.load(name) else {

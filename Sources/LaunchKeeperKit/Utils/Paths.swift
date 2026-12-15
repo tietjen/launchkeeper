@@ -31,6 +31,10 @@ public enum LaunchKeeperPaths {
     public static func quarantine(home: String) -> String {
         home + "/Library/Application Support/\(productName)/quarantine"
     }
+    /// V0.15: what launchkeeper really did, one JSON line per run.
+    public static func history(home: String) -> String {
+        home + "/Library/Application Support/\(productName)/history"
+    }
     /// V0.12: launchkeeper's root-owned tree for everything that needs
     /// administrator rights. Root never keeps its bookkeeping in a user's
     /// home: every directory there can be renamed or symlinked by any

@@ -644,13 +644,28 @@ final class RemovalEngineTests: XCTestCase {
         let setup = try makeSetup(entries: [("com.example.calm", calmArgs), ("com.example.quiet", calmArgs)])
         defer { try? FileManager.default.removeItem(atPath: setup.root) }
         var asked = 0
-        let results = setup.engine.runBatch([
+        var engine = setup.engine
+        let history = HistoryStore(directory: setup.root + "/history", tool: "cli")
+        engine.history = history
+        let results = engine.runBatch([
             RemediationRequest(operation: .disable, target: "com.example.calm"),
             RemediationRequest(operation: .disable, target: "com.example.quiet"),
         ], apply: true, scanOptions: userOnly, shouldContinue: { asked += 1; return asked == 1 })
         XCTAssertEqual(results[0].status, .appliedOk)
         XCTAssertEqual(results[1].status, .refused("stopped before this entry"))
         XCTAssertEqual(setup.runner.launchd.disabled, ["com.example.calm"], "nothing ran after the stop")
+        // V0.15: the entry that ran is history, with its key; the stopped one is not.
+        let records = history.read().records
+        XCTAssertEqual(records.map(\.outcome), [.ok])
+        XCTAssertEqual(records.first?.key, results[0].key)
+        // A second request for the same entry is refused — and recorded as that.
+        _ = engine.runBatch([RemediationRequest(operation: .enable, target: "com.example.calm"),
+                             RemediationRequest(operation: .enable, target: "com.example.calm")],
+                            apply: true, scanOptions: userOnly)
+        let again = history.read().records
+        XCTAssertEqual(again.count, 3)
+        XCTAssertEqual(again.first?.detail, "entry already in this batch")
+        XCTAssertEqual(again.first?.key, results[0].key)
     }
 
     func testWorkingRemovalPlansDisableThenQuarantineWithoutSudo() throws {
@@ -678,9 +693,12 @@ final class RemovalEngineTests: XCTestCase {
                                   services: ["com.example.calm": 555])
         defer { try? FileManager.default.removeItem(atPath: setup.root) }
         let plist = setup.agents + "/com.example.calm.plist"
+        var engine = setup.engine
+        let history = HistoryStore(directory: setup.root + "/history", tool: "cli")
+        engine.history = history
 
-        let result = setup.engine.run(operation: .remove, target: "com.example.calm", apply: true,
-                                      allowWorking: true, scanOptions: userOnly)
+        let result = engine.run(operation: .remove, target: "com.example.calm", apply: true,
+                                allowWorking: true, scanOptions: userOnly)
         XCTAssertEqual(result.status, .appliedOk, "actual: \(result.status) \(result.messages)")
         XCTAssertFalse(FileManager.default.fileExists(atPath: plist))
         XCTAssertTrue(setup.runner.launchd.disabled.contains("com.example.calm"),
@@ -694,6 +712,13 @@ final class RemovalEngineTests: XCTestCase {
         XCTAssertTrue(result.undoHint?.contains("quarantine restore \(entries[0])") == true, "\(result.undoHint ?? "")")
         XCTAssertTrue(result.undoHint?.contains("enable com.example.calm") == true)
         XCTAssertTrue(snapshotNames(setup).isEmpty, "the quarantine is the undo — no launch-dir backup")
+        // V0.15: both halves are ONE run — one history record, with the entry it created.
+        let records = history.read().records
+        XCTAssertEqual(records.map(\.action), ["remove"])
+        XCTAssertEqual(records.first?.outcome, .ok)
+        XCTAssertEqual(records.first?.quarantine, entries[0])
+        XCTAssertEqual(result.quarantine, entries[0])
+        XCTAssertNotNil(records.first?.key, "the resolved entry's stable key")
     }
 
     func testAppleLabelRefusedEndToEndForRemove() throws {
