@@ -22,13 +22,19 @@ final class AppGroupingTests: XCTestCase {
                        appPresent: appPresent, metadata: metadata)
     }
 
+    /// Grouping without a look at the real disk.
+    private func grouped(_ items: [BackgroundItem], apps: [AppIdentity],
+                         exists: (String) -> Bool = { _ in false }) -> [AppGroup] {
+        AppGrouping.group(items, apps: apps, exists: exists, realPath: { $0 })
+    }
+
     private func member(_ key: String, in groups: [AppGroup]) -> (group: AppGroup, member: AppGroupMember)? {
         for group in groups { if let m = group.members.first(where: { $0.key == key }) { return (group, m) } }
         return nil
     }
 
     func testAProgramInsideTheBundleIsCertainAlsoFromANestedHelperApp() {
-        let groups = AppGrouping.group([
+        let groups = grouped([
             item("a", executable: "/Applications/Writer.app/Contents/MacOS/daemon"),
             item("b", executable: "/Applications/Writer.app/Contents/Library/LoginItems/Helper.app/Contents/MacOS/Helper",
                  bundleID: "org.other.Reader"),
@@ -41,7 +47,7 @@ final class AppGroupingTests: XCTestCase {
     }
 
     func testTheSystemsRecordAndTheHostAppTie() {
-        let groups = AppGrouping.group([
+        let groups = grouped([
             item("btm", metadata: ["btm-bundle-path": "/Applications/Reader.app"]),
             item("sysext", metadata: ["sysext-host-app": "/Applications/Writer.app"]),
             item("helper", executable: "/Library/PrivilegedHelperTools/x",
@@ -50,7 +56,7 @@ final class AppGroupingTests: XCTestCase {
         ], apps: apps)
         XCTAssertEqual(member("btm", in: groups)?.member.rule, .registeredByApp)
         XCTAssertEqual(member("btm", in: groups)?.member.confidence, .certain)
-        let guessed = AppGrouping.group([item("g", metadata: ["btm-bundle-path": "/Applications/Reader.app",
+        let guessed = grouped([item("g", metadata: ["btm-bundle-path": "/Applications/Reader.app",
                                                                "btm-bundle-path-source": "guessed"])], apps: apps)
         XCTAssertEqual(guessed.first?.members.first?.rule, .registeredByName, "a path built from a name is no record")
         XCTAssertEqual(guessed.first?.members.first?.confidence, .likely)
@@ -61,7 +67,7 @@ final class AppGroupingTests: XCTestCase {
     }
 
     func testIdentifierExactThenTheLongestPrefix() {
-        let groups = AppGrouping.group([
+        let groups = grouped([
             item("exact", bundleID: "COM.vendor.writer"),
             item("prefix", label: "com.vendor.Writer.updater"),
             item("agent", label: "com.vendor.Writer.Agent.sync"),
@@ -82,7 +88,7 @@ final class AppGroupingTests: XCTestCase {
     func testWhereTheProgramLiesBeatsWhatItCallsItselfAndASharedIdentifierTiesNothing() {
         let copy = AppIdentity(bundleIdentifier: "com.vendor.writer", name: "Writer Copy",
                                path: "/Users/alice/Applications/Writer Copy.app")
-        let groups = AppGrouping.group([
+        let groups = grouped([
             item("stray", executable: "/Users/alice/Downloads/Writer.app/Contents/MacOS/agent", bundleID: "com.vendor.Writer"),
             item("twin", bundleID: "com.vendor.Writer"), item("twinLabel", label: "com.vendor.Writer.sync"),
         ], apps: apps + [copy], exists: { _ in true })
@@ -92,8 +98,43 @@ final class AppGroupingTests: XCTestCase {
         XCTAssertEqual(member("twinLabel", in: groups)?.group.kind, AppGroup.Kind.none)
     }
 
+    func testAVendorsHelperOutsideTheBundleIsLikelyTheAppsButACopyIsNot() {
+        let groups = grouped([
+            item("status", executable: "/Library/Application Support/Writer 6/Writer Status.app/Contents/MacOS/s",
+                 bundleID: "com.vendor.Writer.status"),
+            item("uninstaller", executable: "/Library/Application Support/Writer/Uninstaller.app/Contents/MacOS/u",
+                 bundleID: "org.unrelated.name", team: "TEAMWRITER"),
+            item("copy", executable: "/Users/alice/build/Writer.app/Contents/MacOS/Writer", bundleID: "com.vendor.Writer"),
+            item("stranger", executable: "/opt/x/Thing.app/Contents/MacOS/t", bundleID: "org.thing"),
+        ], apps: apps)
+        XCTAssertEqual(member("status", in: groups)?.group.app, writer)
+        XCTAssertEqual(member("status", in: groups)?.member.rule, .identifierPrefix)
+        XCTAssertEqual(member("status", in: groups)?.member.detail.contains("lies in /Library/Application Support/Writer 6"), true)
+        XCTAssertEqual(member("uninstaller", in: groups)?.member.rule, .onlyAppOfTeam)
+        XCTAssertEqual(member("copy", in: groups)?.group.id, "/Users/alice/build/Writer.app", "same identifier, other bundle")
+        XCTAssertEqual(member("stranger", in: groups)?.group.kind, .otherBundle)
+    }
+
+    func testAnAppThatIsALinkIsKnownByItsRealPathAndTwinsShowTheirPaths() {
+        let linked = AppIdentity(bundleIdentifier: "org.tools.Tool", name: "Tool", path: "/Applications/Tool.app")
+        let twin = AppIdentity(bundleIdentifier: "org.tools.Tool", name: "Tool", path: "/Applications/Tool Two.app")
+        var items = [item("t", executable: "/opt/homebrew/Caskroom/tool/1.0/Tool.app/Contents/MacOS/tool"),
+                     item("u", executable: "/Applications/Tool Two.app/Contents/MacOS/tool"),
+                     item("w", executable: "/Applications/Writer.app/Contents/MacOS/w")]
+        for index in items.indices { items[index].id = "0\(index + 1)" }
+        let groups = AppGrouping.group(items, apps: [linked, twin, writer], exists: { _ in true }, realPath: {
+            $0 == "/Applications/Tool.app" ? "/opt/homebrew/Caskroom/tool/1.0/Tool.app" : $0
+        })
+        XCTAssertEqual(member("t", in: groups)?.group.app, linked)
+        XCTAssertEqual(member("t", in: groups)?.member.rule, .programInBundle)
+        let text = AppGroupRenderer.render(groups, items: items)
+        XCTAssertTrue(text.contains("Tool  org.tools.Tool  /Applications/Tool.app  (1)"))
+        XCTAssertTrue(text.contains("Tool  org.tools.Tool  /Applications/Tool Two.app  (1)"))
+        XCTAssertTrue(text.contains("Writer  com.vendor.Writer  (1)"), "no path where the heading is unique")
+    }
+
     func testATeamTiesOnlyWhenItHasExactlyOneInstalledApp() {
-        let groups = AppGrouping.group([
+        let groups = grouped([
             item("one", team: "TEAMWRITER"), item("two", team: "TEAMSHARED"), item("unknown", team: "TEAMNOBODY"),
         ], apps: apps)
         XCTAssertEqual(member("one", in: groups)?.group.app, writer)
@@ -102,11 +143,11 @@ final class AppGroupingTests: XCTestCase {
         XCTAssertEqual(member("unknown", in: groups)?.group.kind, AppGroup.Kind.none)
         // Without resolved teams the rule is silent.
         let bare = apps.map { AppIdentity(bundleIdentifier: $0.bundleIdentifier, name: $0.name, path: $0.path) }
-        XCTAssertEqual(AppGrouping.group([item("one", team: "TEAMWRITER")], apps: bare).first?.kind, AppGroup.Kind.none)
+        XCTAssertEqual(grouped([item("one", team: "TEAMWRITER")], apps: bare).first?.kind, AppGroup.Kind.none)
     }
 
     func testABundleThatIsNotInstalledGetsItsOwnGroupWithWhatIsKnownAboutIt() {
-        let groups = AppGrouping.group([
+        let groups = grouped([
             item("gone1", executable: "/Applications/Old.app/Contents/MacOS/old", appPresent: false, parent: "Old Tool"),
             item("gone2", path: "/Applications/Old.app/Contents/Library/LaunchAgents/x.plist"),
             item("elsewhere", executable: "/Users/alice/Downloads/Try.app/Contents/MacOS/Try", appPresent: false),
@@ -127,12 +168,12 @@ final class AppGroupingTests: XCTestCase {
             item("old", executable: "/Applications/Old.app/Contents/MacOS/old"),
             item("w", executable: "/Applications/Writer.app/Contents/MacOS/w"), item("none2", label: "local.job"),
         ]
-        let groups = AppGrouping.group(items, apps: apps, exists: { _ in false })
+        let groups = AppGrouping.group(items, apps: apps, exists: { _ in false }, realPath: { $0 })
         XCTAssertEqual(groups.map(\.id), ["/Applications/Reader.app", "/Applications/Writer.app",
                                           "/Applications/Old.app", AppGrouping.noneID])
         XCTAssertEqual(groups.flatMap { $0.members.map(\.key) }.sorted(), items.map(\.key).sorted())
         XCTAssertEqual(groups.last?.members.map(\.key), ["none", "none2"], "items keep their order")
-        XCTAssertTrue(AppGrouping.group([], apps: apps).isEmpty)
+        XCTAssertTrue(grouped([], apps: apps).isEmpty)
 
         let data = try JSONEncoder().encode(groups)
         XCTAssertEqual(try JSONDecoder().decode([AppGroup].self, from: data), groups)
@@ -147,7 +188,7 @@ final class AppGroupingTests: XCTestCase {
         for index in items.indices { items[index].id = String(format: "%02d", index + 1) }
         items.append(items[2])   // the same key twice: each line still shows its own item
         items[3].id = "04"
-        let text = AppGroupRenderer.render(AppGrouping.group(items, apps: apps, exists: { _ in false }), items: items)
+        let text = AppGroupRenderer.render(AppGrouping.group(items, apps: apps, exists: { _ in false }, realPath: { $0 }), items: items)
         XCTAssertTrue(text.contains("  03  none") && text.contains("  04  none"))
         XCTAssertTrue(text.contains("Writer  com.vendor.Writer  (1)"))
         XCTAssertTrue(text.contains("[program-in-bundle]"))

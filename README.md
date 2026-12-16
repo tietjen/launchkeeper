@@ -1,4 +1,4 @@
-# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.17.0)
+# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.17.1)
 
 > Formerly **btmctl** (releases up to v0.5.0 were published under that name). Same core, same
 > guarantees; data moved from `~/Library/Logs/btmctl` and `~/Library/Application Support/btmctl`
@@ -740,8 +740,8 @@ lies — in a protected folder it is marked `[user data]` and never
 preselected.
 
 `launchkeeper apps` lists the bundles in `/Applications` and
-`~/Applications` (one folder deep) that have a `Contents/Info.plist`; iOS
-apps in their wrapper format are not listed yet. Apple's own apps are
+`~/Applications` (one folder deep); an iPhone or iPad app is listed by the
+bundle in its wrapper. Apple's own apps are
 listed like any other — nothing is removed by this command.
 
 Other apps' containers are looked into only with Full Disk Access — without
@@ -776,7 +776,12 @@ app each belongs to — with the rule that put it there:
 
 Where an entry's program lies decides first — also against an app: a
 program in a bundle that is not installed is not put under an installed app
-with the same identifier. The ties sort a list; some rest on what a bundle
+with the same identifier (that is a copy). A vendor's helper outside the
+bundle (`/Library/Application Support/<Vendor>/Agent.app`) is still put
+under the app, as likely, when its longer identifier or its team says so.
+An app that is a link in the application folders is also known by where it
+really lies. Two apps with the same name and identifier are shown with
+their paths. The ties sort a list; some rest on what a bundle
 says about itself (identifier, unverified team) and are no ground to remove
 anything.
 

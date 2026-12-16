@@ -365,6 +365,19 @@ final class AppLedgerTests: XCTestCase {
 
     // MARK: Installed apps
 
+    func testAnIPhoneAppInItsWrapperIsReadByTheBundleInside() {
+        plist("/Applications/Listen.app/Wrapper/Listen.app/Info.plist",
+              ["CFBundleIdentifier": "com.vendor.iphone", "CFBundleDisplayName": "Listen", "CFBundleShortVersionString": "4.0"])
+        write("/Applications/Listen.app/Wrapper/iTunesMetadata.plist")
+        XCTAssertEqual(AppIdentity.read(bundlePath: "/Applications/Listen.app", disk: disk),
+                       AppIdentity(bundleIdentifier: "com.vendor.iphone", name: "Listen",
+                                   path: "/Applications/Listen.app", version: "4.0"))
+        XCTAssertEqual(InstalledApps.list(disk: disk, home: home).map(\.name), ["Listen", "Writer"])
+        // Two bundles in one wrapper: which one is the app is not ours to guess.
+        plist("/Applications/Listen.app/Wrapper/Other.app/Info.plist", ["CFBundleIdentifier": "com.vendor.other"])
+        XCTAssertNil(AppIdentity.read(bundlePath: "/Applications/Listen.app", disk: disk))
+    }
+
     func testTheAppListReadsLinkedBundlesOnlyOutsideProtectedFoldersAndNoPlaceholders() {
         _ = bundle(home + "/Documents/Stuff.app", id: "com.vendor.Stuff", name: "Stuff")
         _ = bundle("/opt/tools/Tool.app", id: "org.tools.Tool", name: "Tool")

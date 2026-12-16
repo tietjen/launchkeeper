@@ -55,13 +55,29 @@ public struct AppIdentity: Codable, Equatable, Hashable, Sendable {
     /// - Returns: `nil` when the bundle has no readable `Info.plist` or no bundle identifier.
     public static func read(bundlePath: String, disk: DiskView = DiskView()) -> AppIdentity? {
         let path = bundlePath.hasSuffix("/") ? String(bundlePath.dropLast()) : bundlePath
-        guard let info = PropertyLists.dictionary(atPath: disk.disk(path + "/Contents/Info.plist")),
+        guard let info = PropertyLists.dictionary(atPath: disk.disk(path + "/Contents/Info.plist"))
+                ?? wrappedInfo(path, disk: disk),
               let id = info["CFBundleIdentifier"] as? String, !id.isEmpty else { return nil }
         let fileName = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
         let name = (info["CFBundleDisplayName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             ?? (info["CFBundleName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fileName
         return AppIdentity(bundleIdentifier: id, name: name, path: path,
                            version: info["CFBundleShortVersionString"] as? String)
+    }
+}
+
+extension AppIdentity {
+    /// The `Info.plist` of an iPhone or iPad app installed on the Mac: the
+    /// outer `.app` is a wrapper without `Contents`, the real bundle lies
+    /// in its `Wrapper` folder. Only a wrapper with exactly one real
+    /// bundle inside is read.
+    private static func wrappedInfo(_ path: String, disk: DiskView) -> [String: Any]? {
+        let wrapper = path + "/Wrapper"
+        guard disk.type(wrapper) == .typeDirectory else { return nil }
+        let inner = ((try? disk.fileManager.contentsOfDirectory(atPath: disk.disk(wrapper))) ?? [])
+            .filter { $0.hasSuffix(".app") && disk.type(wrapper + "/" + $0) == .typeDirectory }
+        guard inner.count == 1 else { return nil }
+        return PropertyLists.dictionary(atPath: disk.disk(wrapper + "/" + inner[0] + "/Info.plist"))
     }
 }
 
@@ -599,8 +615,8 @@ public enum InstalledApps {
     /// A bundle that is a symbolic link is read only when its target lies
     /// outside the protected folders (Safari and Homebrew apps are links;
     /// a link into Documents or onto another volume is not followed).
-    /// iOS apps in their wrapper format have no `Contents/Info.plist` and
-    /// are not listed.
+    /// iPhone and iPad apps are listed by the identity of the bundle in
+    /// their wrapper.
     /// - Parameters:
     ///   - disk: Where "/" is.
     ///   - home: Logical home.

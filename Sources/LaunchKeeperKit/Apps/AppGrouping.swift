@@ -108,15 +108,26 @@ public enum AppGrouping {
     ///   - apps: The installed apps; the team rule needs their
     ///     `teamIdentifier` and stays silent without it.
     ///   - exists: Whether a bundle path exists (tests replace it).
+    ///   - realPath: A path with its symbolic links resolved (tests replace
+    ///     it) — an app that is a link in the application folders is also
+    ///     known by where it really lies.
     /// - Returns: Installed apps by name, then other bundles by name, then
     ///   the rest; every item is in exactly one group, in its given order.
     public static func group(_ items: [BackgroundItem], apps: [AppIdentity],
-                             exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> [AppGroup] {
+                             exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+                             realPath: (String) -> String = { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path })
+        -> [AppGroup] {
         var groups: [String: AppGroup] = [:]
+        // Every path an installed app answers to: its own and its real one.
+        var byPath: [String: AppIdentity] = [:]
+        for app in apps {
+            byPath[realPath(app.path)] = app
+            byPath[app.path] = app
+        }
         let teams = Dictionary(grouping: apps.filter { $0.teamIdentifier != nil }, by: { $0.teamIdentifier! })
 
         for item in items {
-            switch tie(item, apps: apps, teams: teams) {
+            switch tie(item, apps: apps, byPath: byPath, teams: teams) {
             case let .app(app, rule, detail):
                 groups[app.path, default: AppGroup(id: app.path, kind: .installed, app: app, name: app.name,
                                                    bundlePath: app.path, present: true)]
@@ -161,18 +172,24 @@ public enum AppGrouping {
         return nil
     }
 
-    private static func tie(_ item: BackgroundItem, apps: [AppIdentity], teams: [String: [AppIdentity]]) -> Tie {
-        // 1. Where the item's program or file LIES. This is a fact about
-        //    the item, so it also decides against an app: a program in a
-        //    bundle that is not installed is not put under an installed
-        //    app that merely has the same identifier.
+    private static func tie(_ item: BackgroundItem, apps: [AppIdentity], byPath: [String: AppIdentity],
+                            teams: [String: [AppIdentity]]) -> Tie {
+        // 1. Where the item's program or file LIES — a fact about the item.
         let located = [item.executable, item.path, item.metadata["app-bundle"]].compactMap(outermostApp)
         for bundle in located {
-            if let app = apps.first(where: { $0.path == bundle }) {
-                return .app(app, .programInBundle, "lies inside \(app.path)")
-            }
+            if let app = byPath[bundle] { return .app(app, .programInBundle, "lies inside \(app.path)") }
         }
-        if let elsewhere = located.first { return .bundle(elsewhere) }
+        // It lies in a bundle that is not an installed app. That decides
+        // against the identifier of an installed app — a copy elsewhere
+        // with the same identifier is a different bundle — but a vendor's
+        // helper next to its app (`…/Application Support/<Vendor>/Agent.app`)
+        // is still, likely, that app's: by a longer identifier or the team.
+        if let elsewhere = located.first {
+            if let (app, rule, detail) = looseTie(item, apps: apps, teams: teams, exactCounts: false) {
+                return .app(app, rule, detail + "; lies in \(elsewhere)")
+            }
+            return .bundle(elsewhere)
+        }
 
         // 2. What other sources say about an app bundle.
         let guessed = item.metadata["btm-bundle-path-source"] == "guessed"
@@ -182,7 +199,7 @@ public enum AppGrouping {
         ]
         let pointers = named.compactMap { path, rule in outermostApp(path).map { ($0, rule) } }
         for (bundle, rule) in pointers {
-            guard let app = apps.first(where: { $0.path == bundle }) else { continue }
+            guard let app = byPath[bundle] else { continue }
             switch rule {
             case .registeredByApp: return .app(app, rule, "registered as a background item by \(app.path)")
             case .registeredByName: return .app(app, rule, "registered by an app called “\(app.name)” — path assumed")
@@ -197,28 +214,41 @@ public enum AppGrouping {
                 return .app(same[0], .exactIdentifier, "carries the bundle identifier \(same[0].bundleIdentifier)")
             }
         }
+        if let (app, rule, detail) = looseTie(item, apps: apps, teams: teams, exactCounts: true) {
+            return .app(app, rule, detail)
+        }
+        if let bundle = pointers.first?.0 { return .bundle(bundle) }
+        return .none
+    }
+
+    /// The "likely" ties: identifier prefix, then the signing team.
+    /// - Parameter exactCounts: Whether a name that IS an app's identifier
+    ///   counts as a prefix tie. Not for an item that lies in another
+    ///   bundle — there, the same identifier means a copy, not a helper.
+    private static func looseTie(_ item: BackgroundItem, apps: [AppIdentity], teams: [String: [AppIdentity]],
+                                 exactCounts: Bool) -> (AppIdentity, AppTieRule, String)? {
         // The longest identifier wins: `com.vendor.app.agent` is the agent
         // app's, not `com.vendor.app`'s, when both are installed. A label
-        // that IS the identifier counts as a prefix tie — a label is a
-        // name anyone can choose.
+        // that IS the identifier counts as a prefix tie at best — a label
+        // is a name anyone can choose. Two bundles with the winning
+        // identifier tie nothing.
         let names = [item.bundleIdentifier, item.label].compactMap { $0?.lowercased() }.filter { !$0.isEmpty }
         let prefixed = apps.filter { app in
             let id = app.bundleIdentifier.lowercased()
-            return AppLeftoverLocations.isBundleIdentifier(id) && names.contains { $0 == id || $0.hasPrefix(id + ".") }
+            return AppLeftoverLocations.isBundleIdentifier(id)
+                && names.contains { (exactCounts && $0 == id) || $0.hasPrefix(id + ".") }
         }
         if let longest = prefixed.map(\.bundleIdentifier.count).max() {
             let best = prefixed.filter { $0.bundleIdentifier.count == longest }
             if best.count == 1 {
-                return .app(best[0], .identifierPrefix, "identifier or label starts with \(best[0].bundleIdentifier)")
+                return (best[0], .identifierPrefix, "identifier or label starts with \(best[0].bundleIdentifier)")
             }
+            return nil
         }
-
-        // 4. The signing team, when it has exactly one installed app.
         if let team = item.teamIdentifier, let sameTeam = teams[team], sameTeam.count == 1 {
-            return .app(sameTeam[0], .onlyAppOfTeam, "signed by team \(team), whose only installed app this is")
+            return (sameTeam[0], .onlyAppOfTeam, "signed by team \(team), whose only installed app this is")
         }
-        if let bundle = pointers.first?.0 { return .bundle(bundle) }
-        return .none
+        return nil
     }
 }
 
@@ -234,10 +264,15 @@ public enum AppGroupRenderer {
         // member still shows its own item, in order.
         var byKey = Dictionary(grouping: items, by: \.key)
         var lines: [String] = []
+        // Two apps may share name AND identifier — then only the path tells them apart.
+        let headings = Dictionary(grouping: groups.filter { $0.kind == .installed },
+                                  by: { $0.name + "\n" + ($0.app?.bundleIdentifier ?? "") })
         for group in groups {
             switch group.kind {
             case .installed:
-                lines.append("\(group.name)  \(group.app?.bundleIdentifier ?? "")  (\(group.members.count))")
+                let id = group.app?.bundleIdentifier ?? ""
+                let twin = (headings[group.name + "\n" + id]?.count ?? 0) > 1
+                lines.append("\(group.name)  \(id)\(twin ? "  " + group.id : "")  (\(group.members.count))")
             case .otherBundle:
                 let state = group.present == false ? "not on disk" : "not in the application folders"
                 lines.append("\(group.name)  \(group.bundlePath ?? "") — \(state)  (\(group.members.count))")

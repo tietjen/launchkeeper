@@ -5,6 +5,18 @@ All notable changes to this project are documented here. The format follows
 semantic versioning once 1.0 is reached. Releases up to 0.4.5 were published
 under the former name **btmctl**.
 
+## [0.17.1] — 2026-12-16
+
+### Fixed
+- `list --by-app`, seen on a real system: two apps with the same name and
+  bundle identifier are shown with their paths; a vendor's helper app
+  outside the bundle goes under the app again (identifier prefix or team,
+  likely) instead of a group of its own; an app that is a symbolic link in
+  the application folders is matched by its real path.
+- `apps`: iPhone and iPad apps (wrapper without `Contents`) are listed, by
+  the bundle inside the wrapper — they no longer appear as "not in the
+  application folders" in `list --by-app`.
+
 ## [0.17.0] — 2026-12-16
 
 ### Added
