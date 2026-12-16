@@ -1,4 +1,4 @@
-# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.16.0)
+# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.17.0)
 
 > Formerly **btmctl** (releases up to v0.5.0 were published under that name). Same core, same
 > guarantees; data moved from `~/Library/Logs/btmctl` and `~/Library/Application Support/btmctl`
@@ -690,6 +690,99 @@ the CLI then says that it could not record the new status there (the
 helper's entries are read-only for you). Purging one is always `sudo rm -rf`;
 the LaunchKeeper app purges them through its helper. The audit log stays per user
 (`~/Library/Logs/launchkeeper/operations.log`).
+
+### What belongs to an app (V0.17)
+
+```
+launchkeeper apps                      # the installed apps
+launchkeeper apps com.vendor.app       # that app's ledger (also: a path, an exact name)
+launchkeeper apps com.vendor.app --json
+launchkeeper apps com.vendor.app --exclude Projects
+```
+
+Read-only. Every entry carries the **rule** that ties it to the app, and
+the rule decides how sure the tie is:
+
+| Confidence | Rules |
+|---|---|
+| certain | the app bundle · an entry named by the exact bundle identifier (`Preferences/<id>.plist`, `Caches/<id>`, a container …) · a container whose metadata names the identifier · a launchd job whose program lies inside the bundle or that names the app in `AssociatedBundleIdentifiers` |
+| likely | a name that starts with the identifier and a dot (`<id>.helper`), unless another installed app's longer identifier owns it · a launchd job whose label carries the identifier · a group container named after the app or declared as an app group in the app's signature (made to be shared) |
+| unclear | a folder in Application Support, Caches or Logs that carries only the app's name — equal, never "contains", and not for names under four characters |
+
+A rule is only as good as the identifier it rests on. An entry carries a
+**caveat** — and is then never certain — when
+
+- another installed bundle carries the same bundle identifier (whose files
+  are they?),
+- the identifier has only two parts (`team.App`): exact matches only, no
+  prefix rule. A one-word identifier is a name and no rule uses it,
+- the entry is a symbolic link (only the link is listed; one that points
+  into a protected folder is not listed at all),
+- a launchd job names further apps in `AssociatedBundleIdentifiers`.
+
+A launchd program path with `.` or `..` in it does not count as "inside
+the bundle".
+
+Only what is **certain and free of user data** counts as preselected for a
+later uninstall. A container with anything in `Data/Documents` (hidden
+files included; a folder that cannot be read counts as full) and every
+group container are marked `[user data]` and are never preselected. "User
+data" is judged by `Data/Documents` alone: what a sandboxed app keeps in
+its container's own Library, and `Application Support/<id>`, count as the
+app's.
+
+Never searched, whatever a file is called: `Documents`, `Desktop`,
+`Downloads`, `Pictures`, `Music`, `Movies`, `Public`, iCloud Drive
+(`Library/Mobile Documents`, `Library/CloudStorage`), anything else directly
+in the home, other volumes, other users. `--exclude` adds folders; nothing
+removes one from the list. The app bundle itself is shown wherever it
+lies — in a protected folder it is marked `[user data]` and never
+preselected.
+
+`launchkeeper apps` lists the bundles in `/Applications` and
+`~/Applications` (one folder deep) that have a `Contents/Info.plist`; iOS
+apps in their wrapper format are not listed yet. Apple's own apps are
+listed like any other — nothing is removed by this command.
+
+Other apps' containers are looked into only with Full Disk Access — without
+it the command reads their names only, says so, and treats every container
+as user data.
+
+The signing team and the app groups come from the app's code signature,
+read in process (no `codesign` run). Read is not verified: the team is
+shown and used for bundling, never as the only ground for a tie in the
+ledger — the team's prefix on a group container (`<TEAM>.something`) ties
+nothing unless the app declares exactly that group.
+
+#### The inventory by app
+
+```
+launchkeeper list --by-app
+launchkeeper list --by-app --json
+```
+
+The same entries as `list` (all its filters apply), put under the installed
+app each belongs to — with the rule that put it there:
+
+| Rule | Confidence |
+|---|---|
+| `program-in-bundle` — the entry's program or file lies inside the app bundle | certain |
+| `registered-by-app` — the system's background-item record names the bundle | certain |
+| `registered-by-name` — the record names the app only by name; the path is the usual place for it | likely |
+| `host-app` — the app hosts the system extension or is the privileged helper's authorized client | certain |
+| `exact-identifier` — the entry carries the app's bundle identifier, and no second installed bundle does | certain |
+| `identifier-prefix` — identifier or label starts with the app's identifier and a dot (the longest identifier wins) | likely |
+| `only-app-of-team` — signed by a team that has exactly one installed app | likely |
+
+Where an entry's program lies decides first — also against an app: a
+program in a bundle that is not installed is not put under an installed app
+with the same identifier. The ties sort a list; some rest on what a bundle
+says about itself (identifier, unverified team) and are no ground to remove
+anything.
+
+Entries that point at a bundle outside the application folders, or at one
+that is gone, get a group per bundle; what no rule reaches is listed under
+"No app" instead of being guessed at.
 
 ### Size and age of the quarantine (V0.16)
 

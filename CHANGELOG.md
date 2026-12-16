@@ -5,6 +5,39 @@ All notable changes to this project are documented here. The format follows
 semantic versioning once 1.0 is reached. Releases up to 0.4.5 were published
 under the former name **btmctl**.
 
+## [0.17.0] — 2026-12-16
+
+### Added
+- **App ledger** (`launchkeeper apps [<bundle-id|path|name>]`, read-only):
+  what belongs to one installed app, each entry with the rule that ties it
+  to the app (`AppIdentity`, `AppAttribution`, `LedgerEntry`, `LedgerRule`,
+  `LedgerConfidence`, `LedgerExclusions`, `InstalledApps`). Certain: exact
+  bundle identifier, container metadata, a launchd job that runs the app's
+  own code or names it in `AssociatedBundleIdentifiers`. Likely: identifier
+  as a prefix, a label, a group container. Unclear: the name alone. User
+  folders (Documents, Desktop, Downloads, Pictures, Music, Movies, iCloud
+  Drive, other volumes, other users) are never searched; containers with
+  documents and group containers are never preselected. Containers are
+  looked into only with Full Disk Access.
+  An entry with a caveat (second bundle with the same identifier, two-part
+  identifier, symbolic link, job naming several apps) is never certain.
+- **Signing team and app groups** (`AppSignature`,
+  `AppIdentity.resolvingSignature`): read from the code signature in
+  process, without `codesign`. A group container the app declares as an app
+  group is listed (`group-entitlement`, likely, user data — never
+  preselected).
+- **The inventory by app** (`launchkeeper list --by-app [--json]`,
+  `AppGrouping`, `AppGroup`, `AppTieRule`): every entry under the installed
+  app it belongs to, with the rule — program inside the bundle, the
+  system's record, host app, exact identifier (certain); identifier prefix,
+  only app of the signing team (likely). Bundles that are elsewhere or gone
+  get a group each; the rest stays under "No app".
+
+### Changed
+- Inventory items whose app path was built from the parent's name (no
+  location in the system's record) carry `btm-bundle-path-source: guessed`
+  in their metadata.
+
 ## [0.16.0] — 2026-12-16
 
 ### Added

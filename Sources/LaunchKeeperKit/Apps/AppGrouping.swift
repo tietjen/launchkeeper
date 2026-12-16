@@ -1,0 +1,258 @@
+import Foundation
+
+// V0.17 — the inventory by app. Every background item is put under the
+// installed app it belongs to, WITH the rule that put it there — the same
+// principle as the ledger: a tie that cannot be named is not made. What no
+// rule reaches stays in a group of its own instead of being guessed at.
+
+/// The rule that put an inventory item under an app.
+///
+/// The ties are for SHOWING the inventory by app. Some rest on what a
+/// bundle says about itself (its identifier, its unverified signing team) —
+/// good enough to sort a list, never by themselves a ground to change or
+/// remove anything.
+public enum AppTieRule: String, Codable, Sendable {
+    /// The item's program or file lies inside the app bundle.
+    case programInBundle = "program-in-bundle"
+    /// The system's background-item record names the app bundle.
+    case registeredByApp = "registered-by-app"
+    /// The system's record names the app only by NAME; the bundle path is the usual place for that name.
+    case registeredByName = "registered-by-name"
+    /// The app hosts the item (system extension) or is its authorized client (privileged helper).
+    case hostApp = "host-app"
+    /// The item carries the app's exact bundle identifier.
+    case exactIdentifier = "exact-identifier"
+    /// The item's identifier or label starts with the app's identifier and a dot.
+    case identifierPrefix = "identifier-prefix"
+    /// The item is signed by a team that has exactly one installed app.
+    case onlyAppOfTeam = "only-app-of-team"
+
+    /// How sure the tie is.
+    public var confidence: LedgerConfidence {
+        switch self {
+        case .programInBundle, .registeredByApp, .hostApp, .exactIdentifier: .certain
+        case .registeredByName, .identifierPrefix, .onlyAppOfTeam: .likely
+        }
+    }
+}
+
+/// One inventory item inside a group.
+public struct AppGroupMember: Codable, Equatable, Sendable {
+    /// The item's `key`.
+    public var key: String
+    /// The rule that tied it to the group's app; `nil` in the groups without an installed app.
+    public var rule: AppTieRule?
+    /// How sure the tie is; `nil` without a rule.
+    public var confidence: LedgerConfidence?
+    /// The evidence in one line.
+    public var detail: String
+
+    /// Creates a member; the confidence follows from the rule.
+    public init(key: String, rule: AppTieRule? = nil, detail: String = "") {
+        self.key = key
+        self.rule = rule
+        self.confidence = rule?.confidence
+        self.detail = detail
+    }
+}
+
+/// The inventory items of one app.
+public struct AppGroup: Codable, Equatable, Identifiable, Sendable {
+    /// What the group stands for.
+    public enum Kind: String, Codable, Sendable {
+        /// An app in /Applications or ~/Applications.
+        case installed
+        /// A bundle the items point at that is not among the installed apps
+        /// — somewhere else on disk, or gone.
+        case otherBundle = "other-bundle"
+        /// Nothing ties the items to an app.
+        case none
+    }
+
+    /// Stable within one grouping: the bundle path, or `none`.
+    public var id: String
+    /// What the group stands for.
+    public var kind: Kind
+    /// The installed app (`kind == .installed`).
+    public var app: AppIdentity?
+    /// The name to show; empty for `none`.
+    public var name: String
+    /// The bundle the group stands for, when there is one.
+    public var bundlePath: String?
+    /// Whether that bundle exists; `nil` when no item knows.
+    public var present: Bool?
+    /// The items, in the order they were given.
+    public var members: [AppGroupMember]
+
+    /// Creates a group.
+    public init(id: String, kind: Kind, app: AppIdentity? = nil, name: String, bundlePath: String? = nil,
+                present: Bool? = nil, members: [AppGroupMember] = []) {
+        self.id = id
+        self.kind = kind
+        self.app = app
+        self.name = name
+        self.bundlePath = bundlePath
+        self.present = present
+        self.members = members
+    }
+}
+
+/// Puts inventory items under apps.
+public enum AppGrouping {
+    /// The id of the group no rule reaches.
+    public static let noneID = "none"
+
+    /// Groups items by app.
+    /// - Parameters:
+    ///   - items: The inventory (already filtered the way it will be shown).
+    ///   - apps: The installed apps; the team rule needs their
+    ///     `teamIdentifier` and stays silent without it.
+    ///   - exists: Whether a bundle path exists (tests replace it).
+    /// - Returns: Installed apps by name, then other bundles by name, then
+    ///   the rest; every item is in exactly one group, in its given order.
+    public static func group(_ items: [BackgroundItem], apps: [AppIdentity],
+                             exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> [AppGroup] {
+        var groups: [String: AppGroup] = [:]
+        let teams = Dictionary(grouping: apps.filter { $0.teamIdentifier != nil }, by: { $0.teamIdentifier! })
+
+        for item in items {
+            switch tie(item, apps: apps, teams: teams) {
+            case let .app(app, rule, detail):
+                groups[app.path, default: AppGroup(id: app.path, kind: .installed, app: app, name: app.name,
+                                                   bundlePath: app.path, present: true)]
+                    .members.append(AppGroupMember(key: item.key, rule: rule, detail: detail))
+            case let .bundle(bundle):
+                // Named after the bundle the group stands for — an item's
+                // own "parent application" may be a helper nested inside it.
+                let name = ((bundle as NSString).lastPathComponent as NSString).deletingPathExtension
+                groups[bundle, default: AppGroup(id: bundle, kind: .otherBundle, name: name, bundlePath: bundle,
+                                                 present: exists(bundle))]
+                    .members.append(AppGroupMember(key: item.key, detail: "points at \(bundle)"))
+            case .none:
+                groups[noneID, default: AppGroup(id: noneID, kind: .none, name: "")]
+                    .members.append(AppGroupMember(key: item.key))
+            }
+        }
+        func order(_ kind: AppGroup.Kind) -> Int { kind == .installed ? 0 : kind == .otherBundle ? 1 : 2 }
+        return groups.values.sorted {
+            if $0.kind != $1.kind { return order($0.kind) < order($1.kind) }
+            let byName = $0.name.localizedStandardCompare($1.name)
+            return byName == .orderedSame ? $0.id < $1.id : byName == .orderedAscending
+        }
+    }
+
+    // MARK: Rules
+
+    /// Where an item ended up.
+    private enum Tie {
+        case app(AppIdentity, AppTieRule, String)
+        case bundle(String)
+        case none
+    }
+
+    /// The outermost `.app` on an absolute path (`…/X.app/Contents/…/Helper.app` → `…/X.app`).
+    static func outermostApp(_ path: String?) -> String? {
+        guard let path, path.hasPrefix("/") else { return nil }
+        var prefix = ""
+        for component in path.split(separator: "/") {
+            prefix += "/" + component
+            if component.hasSuffix(".app") { return prefix }
+        }
+        return nil
+    }
+
+    private static func tie(_ item: BackgroundItem, apps: [AppIdentity], teams: [String: [AppIdentity]]) -> Tie {
+        // 1. Where the item's program or file LIES. This is a fact about
+        //    the item, so it also decides against an app: a program in a
+        //    bundle that is not installed is not put under an installed
+        //    app that merely has the same identifier.
+        let located = [item.executable, item.path, item.metadata["app-bundle"]].compactMap(outermostApp)
+        for bundle in located {
+            if let app = apps.first(where: { $0.path == bundle }) {
+                return .app(app, .programInBundle, "lies inside \(app.path)")
+            }
+        }
+        if let elsewhere = located.first { return .bundle(elsewhere) }
+
+        // 2. What other sources say about an app bundle.
+        let guessed = item.metadata["btm-bundle-path-source"] == "guessed"
+        let named: [(String?, AppTieRule)] = [
+            (item.metadata["btm-bundle-path"], guessed ? .registeredByName : .registeredByApp),
+            (item.metadata["sysext-host-app"], .hostApp), (item.metadata["helper-client-app"], .hostApp),
+        ]
+        let pointers = named.compactMap { path, rule in outermostApp(path).map { ($0, rule) } }
+        for (bundle, rule) in pointers {
+            guard let app = apps.first(where: { $0.path == bundle }) else { continue }
+            switch rule {
+            case .registeredByApp: return .app(app, rule, "registered as a background item by \(app.path)")
+            case .registeredByName: return .app(app, rule, "registered by an app called “\(app.name)” — path assumed")
+            default: return .app(app, rule, "hosted or authorized by \(app.path)")
+            }
+        }
+
+        // 3. Identifiers. One that two installed bundles carry ties nothing.
+        if let own = item.bundleIdentifier?.lowercased(), !own.isEmpty {
+            let same = apps.filter { $0.bundleIdentifier.lowercased() == own }
+            if same.count == 1 {
+                return .app(same[0], .exactIdentifier, "carries the bundle identifier \(same[0].bundleIdentifier)")
+            }
+        }
+        // The longest identifier wins: `com.vendor.app.agent` is the agent
+        // app's, not `com.vendor.app`'s, when both are installed. A label
+        // that IS the identifier counts as a prefix tie — a label is a
+        // name anyone can choose.
+        let names = [item.bundleIdentifier, item.label].compactMap { $0?.lowercased() }.filter { !$0.isEmpty }
+        let prefixed = apps.filter { app in
+            let id = app.bundleIdentifier.lowercased()
+            return AppLeftoverLocations.isBundleIdentifier(id) && names.contains { $0 == id || $0.hasPrefix(id + ".") }
+        }
+        if let longest = prefixed.map(\.bundleIdentifier.count).max() {
+            let best = prefixed.filter { $0.bundleIdentifier.count == longest }
+            if best.count == 1 {
+                return .app(best[0], .identifierPrefix, "identifier or label starts with \(best[0].bundleIdentifier)")
+            }
+        }
+
+        // 4. The signing team, when it has exactly one installed app.
+        if let team = item.teamIdentifier, let sameTeam = teams[team], sameTeam.count == 1 {
+            return .app(sameTeam[0], .onlyAppOfTeam, "signed by team \(team), whose only installed app this is")
+        }
+        if let bundle = pointers.first?.0 { return .bundle(bundle) }
+        return .none
+    }
+}
+
+/// Text view of the grouped inventory.
+public enum AppGroupRenderer {
+    /// One block per group: a heading, then one line per item with the rule.
+    /// - Parameters:
+    ///   - groups: The groups.
+    ///   - items: The items the groups were made from.
+    /// - Returns: The text, without a trailing newline.
+    public static func render(_ groups: [AppGroup], items: [BackgroundItem]) -> String {
+        // Keys are unique in a scan; should two items share one, each
+        // member still shows its own item, in order.
+        var byKey = Dictionary(grouping: items, by: \.key)
+        var lines: [String] = []
+        for group in groups {
+            switch group.kind {
+            case .installed:
+                lines.append("\(group.name)  \(group.app?.bundleIdentifier ?? "")  (\(group.members.count))")
+            case .otherBundle:
+                let state = group.present == false ? "not on disk" : "not in the application folders"
+                lines.append("\(group.name)  \(group.bundlePath ?? "") — \(state)  (\(group.members.count))")
+            case .none:
+                lines.append("No app  (\(group.members.count))")
+            }
+            for member in group.members {
+                guard let item = byKey[member.key]?.first else { continue }
+                if (byKey[member.key]?.count ?? 0) > 1 { byKey[member.key]?.removeFirst() }
+                let rule = member.rule.map { "  [\($0.rawValue)]" } ?? ""
+                lines.append("  \(item.id)  \(TableRenderer.truncate(item.displayName, 44))  \(item.type.rawValue)\(rule)")
+            }
+            lines.append("")
+        }
+        if lines.last == "" { lines.removeLast() }
+        return lines.joined(separator: "\n")
+    }
+}

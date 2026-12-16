@@ -92,8 +92,15 @@ struct ListCommand: ParsableCommand {
             help: ArgumentHelp("offline analysis of another system below this folder (V0.9.1): a Time Machine "
                 + "backup's \"… - Data\" folder, a volume in target disk mode — files only, no live state"))
     var root: String?
+    @Flag(name: .customLong("by-app"),
+          help: "group the entries by the installed app they belong to, each with the rule that ties it there (V0.17)")
+    var byApp = false
 
     mutating func run() throws {
+        if byApp {
+            guard !csv, !markdown else { throw ValidationError("--by-app goes with the table or --json, not with --csv/--markdown") }
+            guard root == nil else { throw ValidationError("--by-app describes this Mac's installed apps — not with --root") }
+        }
         if let origin {
             guard let parsed = ProvenanceKind(rawValue: origin) else {
                 throw ValidationError("unknown origin '\(origin)' — one of: apple, homebrew, app-store, receipt, manual, unknown")
@@ -120,7 +127,16 @@ struct ListCommand: ParsableCommand {
 
         let report = try runScan(root: root)
         let rows = filter.apply(to: report.items)
-        if json {
+        if byApp {
+            // The team rule needs every app's signature — read in process, no codesign run.
+            let groups = AppGrouping.group(rows, apps: InstalledApps.list().map { $0.resolvingSignature() })
+            if json {
+                print(try JSONRenderer.encode(groups))
+            } else {
+                print(AppGroupRenderer.render(groups, items: rows))
+                emitWarnings(report)
+            }
+        } else if json {
             print(try JSONRenderer.encode(rows))
         } else if csv {
             print(ExportRenderer.csv(rows))
@@ -721,6 +737,103 @@ struct HistoryCommand: ParsableCommand {
         }
         if page.unreadableLines > 0 { print("\(page.unreadableLines) unreadable line(s) skipped") }
         print("history: \(store.directory)")
+    }
+}
+
+// MARK: - V0.17 app ledger
+
+struct AppsCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "apps",
+        abstract: """
+        The installed apps and what belongs to each (V0.17). Read-only.
+
+        Without an argument: the apps in /Applications and ~/Applications.
+        With a bundle identifier, a path or an exact name: that app's ledger —
+        every entry with the rule that ties it to the app. Only entries a rule
+        proves (named by the exact bundle identifier, a service that runs the
+        app's own code) are marked as certain; a name alone is never enough.
+        Documents, Desktop, Downloads, Pictures, Music, Movies, iCloud Drive,
+        other volumes and other users are never searched.
+        """)
+
+    @Argument(help: "bundle identifier, path of the .app, or its exact name")
+    var app: String?
+    @Option(name: .customLong("exclude"), help: "a further folder that is never listed (absolute, or relative to the home); repeatable")
+    var exclude: [String] = []
+    @Flag(name: .customLong("json"), help: "machine-readable output")
+    var json = false
+
+    mutating func run() throws {
+        let installed = InstalledApps.list()
+        guard let query = app else {
+            guard exclude.isEmpty else { throw ValidationError("--exclude goes with an app: `launchkeeper apps <bundle-id> --exclude …`") }
+            if json {
+                // Machine-readable means complete: with team and app groups.
+                print(try JSONRenderer.encode(installed.map { $0.resolvingSignature() }))
+            } else {
+                for app in installed { print("\(app.name)  \(app.bundleIdentifier)  \(app.path)") }
+                print("\(installed.count) apps — `launchkeeper apps <bundle-id>` shows what belongs to one")
+            }
+            return
+        }
+        // Anything that names a bundle is a path — made absolute first, so
+        // it matches the installed app it may be.
+        let looksLikePath = query.contains("/") || query.hasSuffix(".app")
+        let absolute = looksLikePath
+            ? URL(fileURLWithPath: (query as NSString).expandingTildeInPath).standardizedFileURL.path : query
+        var matches = InstalledApps.find(absolute, in: installed)
+        if matches.isEmpty, looksLikePath { matches = InstalledApps.find(query, in: installed) }
+        // A path works for an app outside the application folders, too.
+        if matches.isEmpty, looksLikePath, let direct = AppIdentity.read(bundlePath: absolute) { matches = [direct] }
+        guard let match = matches.first else {
+            throw ValidationError("no installed app matches '\(query)' — start with `launchkeeper apps`")
+        }
+        guard matches.count == 1 else {
+            throw ValidationError("ambiguous '\(query)' — \(matches.count) apps:\n  "
+                                  + matches.map(\.path).joined(separator: "\n  ") + "\nname one by its path")
+        }
+        let found = match.resolvingSignature()
+        // Other apps' containers are opened only with Full Disk Access —
+        // without it macOS may ask the user, and a read-only list must not.
+        let access = FullDiskAccess.status()
+        let entries = AppAttribution(exclusions: LedgerExclusions(custom: exclude),
+                                     others: installed.filter { $0.path != found.path },
+                                     inspectContainers: access == .granted)
+            .entries(for: found)
+        if json {
+            struct Row: Codable {
+                var path: String; var kind: String; var rule: String; var detail: String
+                var confidence: String; var preselected: Bool; var userData: Bool; var needsRoot: Bool
+                var caveat: String?
+            }
+            struct Report: Codable { var app: AppIdentity; var entries: [Row] }
+            print(try JSONRenderer.encode(Report(app: found, entries: entries.map {
+                Row(path: $0.path, kind: $0.kind, rule: $0.rule.rawValue, detail: $0.detail,
+                    confidence: $0.confidence.rawValue, preselected: $0.preselected, userData: $0.userData,
+                    needsRoot: $0.needsRoot, caveat: $0.caveat)
+            })))
+            return
+        }
+        print("\(found.name) \(found.version ?? "")  \(found.bundleIdentifier)"
+              + (found.teamIdentifier.map { "  team \($0)" } ?? "  no signing team"))
+        for confidence in LedgerConfidence.allCases {
+            let group = entries.filter { $0.confidence == confidence }
+            guard !group.isEmpty else { continue }
+            print("\n\(confidence.rawValue) (\(group.count))")
+            for entry in group {
+                let marks = (entry.userData ? " [user data]" : "") + (entry.needsRoot ? " [root]" : "")
+                print("  \(entry.path)\(marks)")
+                print("      \(entry.kind) — \(entry.detail)")
+                if let caveat = entry.caveat { print("      but: \(caveat)") }
+            }
+        }
+        let preselected = entries.filter(\.preselected).count
+        print("\n\(entries.count) entries, \(preselected) certain and free of user data. Nothing was changed.")
+        if access != .granted {
+            print("Without Full Disk Access the containers were not looked into: a container counts as user data, "
+                  + "and one named by a UUID is not found.")
+        }
     }
 }
 
@@ -1496,7 +1609,7 @@ struct LaunchKeeper: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "launchkeeper",
         abstract: """
-        Background-service inventory + app correlation + gated remediation + cleanup + watch (V0.16.0).
+        Background-service inventory + app correlation + gated remediation + cleanup + watch (V0.17.0).
 
         Dry-run is the default: disable/enable/remove/restore only show a plan
         unless --apply is given. `remove` deletes only an orphaned launch
@@ -1507,14 +1620,14 @@ struct LaunchKeeper: ParsableCommand {
         match a package's bill of materials into a quarantine — restorable;
         `quarantine purge` is the one real deletion.
         """,
-        version: "0.16.0",
+        version: "0.17.0",
         subcommands: [ListCommand.self, InspectCommand.self, DoctorCommand.self, ReceiptsCommand.self,
                       SnapshotCommand.self, DiffCommand.self,
                       BackgroundCommand.self,
                       DisableCommand.self, EnableCommand.self,
                       BackupCommand.self, RestoreCommand.self,
                       RemoveCommand.self, ResetBtmCommand.self,
-                      UninstallCommand.self, LeftoversCommand.self, QuarantineCommand.self,
+                      UninstallCommand.self, LeftoversCommand.self, AppsCommand.self, QuarantineCommand.self,
                       HistoryCommand.self,
                       WatchCommand.self],
         defaultSubcommand: ListCommand.self

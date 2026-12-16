@@ -151,10 +151,13 @@ public struct ItemCorrelator {
                 if let parentId = rec.parentIdentifier, let parent = appMap[parentId] {
                     item.parentApplication = parent.name.isEmpty ? parent.identifier : parent.name
                     var appPath: String?
+                    var guessed = false
                     if let url = parent.url, url.hasPrefix("/") {
                         appPath = url
                     } else if !parent.name.isEmpty {
+                        // No location in the record: the usual place, by name.
                         appPath = "/Applications/\(parent.name).app"
+                        guessed = true
                     }
                     if let appPath {
                         let candidate = appPath + "/" + (rec.url ?? "")
@@ -165,6 +168,10 @@ public struct ItemCorrelator {
                         // pluginkit reports as Path, so the two can merge.
                         if let url = rec.url {
                             item.metadata["btm-bundle-path"] = url.hasPrefix("/") ? url : candidate
+                            // V0.17: consumers that tie an item to an app must
+                            // know a path built from the parent's NAME from one
+                            // the record states.
+                            if guessed, !url.hasPrefix("/") { item.metadata["btm-bundle-path-source"] = "guessed" }
                         }
                     }
                 }
