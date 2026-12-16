@@ -810,7 +810,7 @@ public struct CleanupEngine {
     ///   - root: The quarantine root holding it.
     ///   - fileManager: Lists the directories (the environment's).
     /// - Returns: `true` when a plain `rm -rf` as the user can succeed.
-    static func userCanDelete(_ directory: String, root: String, fileManager: FileManager) -> Bool {
+    public static func userCanDelete(_ directory: String, root: String, fileManager: FileManager = .default) -> Bool {
         guard access(root, W_OK | X_OK) == 0 else { return false }
         let uid = geteuid()
         let blocking = UInt32(UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND)

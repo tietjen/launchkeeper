@@ -5,6 +5,36 @@ All notable changes to this project are documented here. The format follows
 semantic versioning once 1.0 is reached. Releases up to 0.4.5 were published
 under the former name **btmctl**.
 
+## [0.16.0] — 2026-12-16
+
+### Added
+- **Size of the quarantine.** `launchkeeper quarantine list` shows what each
+  entry takes up on disk (allocated space of its whole folder), how old it
+  is, and a total. A size marked `≥` is a lower bound: part of the entry
+  could not be read (the root-owned quarantine, listed as yourself) or it
+  holds more than 500 000 files. The measurement follows no link and
+  counts a file with several names once.
+- **Due entries.** An entry older than 90 days is marked `[due]` — a
+  suggestion to purge it, nothing more: launchkeeper never deletes on its
+  own. `quarantine list --due` lists only those; `quarantine list
+  --suggest-after-days N` changes the threshold (0 = never suggest). The
+  setting lives in `~/Library/Application Support/launchkeeper/quarantine-settings.json`
+  and is shared with the LaunchKeeper app. A run still `planned`, a
+  restored entry and an entry without a readable date are never due.
+- `quarantine list --json` adds `size`, `ageDays`, `due` and `system` to
+  each entry; the manifest's own keys are unchanged.
+- Library: `EntrySize`, `DiskUsage.measure`, `QuarantineStore.size(of:)` /
+  `sizes()`, `QuarantineManifest.created` / `ageInDays` / `isDue`,
+  `QuarantineExpiry`, `LaunchKeeperPaths.quarantineSettings(home:)`.
+- The measurement is safe to run as root on a tree a user partly owns (the
+  LaunchKeeper helper does): it opens every folder relative to its parent
+  without following links, enters only the folder it looked at, leaves
+  other volumes alone, never traps on absurd block counts, and takes a
+  deadline.
+- `CleanupEngine.userCanDelete` is public: whether an entry of the user's
+  quarantine can be purged without root.
+- 15 new tests (402 total).
+
 ## [0.15.0] — 2026-12-15
 
 ### Added

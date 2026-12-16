@@ -812,24 +812,117 @@ struct QuarantineCommand: ParsableCommand {
 }
 
 struct QuarantineListCommand: ParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "list", abstract: "Quarantine entries, newest first.")
+    static let configuration = CommandConfiguration(
+        commandName: "list",
+        abstract: """
+        Quarantine entries, newest first — with what each takes up on disk (V0.16).
+
+        An entry older than 90 days is marked "due": a suggestion to delete
+        it with `quarantine purge`, nothing more — launchkeeper never deletes
+        on its own. --suggest-after-days changes the threshold (0 = never
+        suggest). A size with "≥" is a lower bound: part of the entry is not
+        readable for you (the root-owned quarantine; `sudo` shows all of it).
+        """)
+    @Flag(name: .customLong("due"), help: "only entries old enough to be suggested for deletion")
+    var due = false
+    @Option(name: .customLong("suggest-after-days"),
+            help: "set after how many days an entry counts as due (0 = never) and exit")
+    var suggestAfterDays: Int?
     @Flag(name: .customLong("json"), help: "machine-readable output")
     var json = false
 
+    /// A manifest with what `list` adds to it — the manifest's own keys stay
+    /// where they were, so the output of earlier versions is a subset.
+    struct Listed: Encodable {
+        var manifest: QuarantineManifest
+        var size: EntrySize
+        var ageDays: Int?
+        var due: Bool
+        var system: Bool
+
+        enum Keys: String, CodingKey { case size, ageDays, due, system }
+
+        func encode(to encoder: Encoder) throws {
+            try manifest.encode(to: encoder)
+            var container = encoder.container(keyedBy: Keys.self)
+            try container.encode(size, forKey: .size)
+            try container.encodeIfPresent(ageDays, forKey: .ageDays)
+            try container.encode(due, forKey: .due)
+            try container.encode(system, forKey: .system)
+        }
+    }
+
     mutating func run() throws {
+        let expiry = QuarantineExpiry()
+        if let suggestAfterDays {
+            if let failure = expiry.setSuggestAfterDays(suggestAfterDays) {
+                FileHandle.standardError.write(Data((failure + "\n").utf8))
+                throw ExitCode(1)
+            }
+            print(suggestAfterDays == 0 ? "quarantine: no entry is suggested for deletion"
+                                        : "quarantine: entries are suggested for deletion after \(suggestAfterDays) day(s)")
+            return
+        }
         let engine = CleanupEngine(history: cliHistory())
-        let entries = engine.listAll()   // V0.12: the user's and the root-owned quarantine
-        if json { print(try JSONRenderer.encode(entries)); return }
+        let days = expiry.suggestAfterDays
+        let now = Date()
+        // V0.12: the user's and the root-owned quarantine — each entry
+        // measured in the store it was listed from (a name may exist in both).
+        let twoStores = engine.environment.systemQuarantineRoot != engine.environment.quarantineRoot
+        var entries: [Listed] = []
+        for (store, system) in [(engine.systemStore, true), (engine.store, false)] where twoStores || !system {
+            for manifest in store.list() {
+                entries.append(Listed(manifest: manifest,
+                                      size: store.size(of: manifest.name) ?? EntrySize(bytes: 0, files: 0, complete: false),
+                                      ageDays: manifest.ageInDays(now: now),
+                                      due: manifest.isDue(afterDays: days, now: now), system: system))
+            }
+        }
+        entries.sort { $0.manifest.name > $1.manifest.name }
+        if due { entries.removeAll { !$0.due } }
+        if json {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            print(String(decoding: try encoder.encode(entries), as: UTF8.self))
+            return
+        }
         guard !entries.isEmpty else {
-            print("quarantine is empty (\(engine.environment.quarantineRoot) and \(engine.environment.systemQuarantineRoot))")
+            print(due ? "no quarantine entry is due" + (days == 0 ? " (suggestions are off)" : " (older than \(days) days)")
+                      : "quarantine is empty (\(engine.environment.quarantineRoot) and \(engine.environment.systemQuarantineRoot))")
             return
         }
         for entry in entries {
-            print("\(entry.name)")
-            print("  \(entry.kind) \(entry.packageIdentifier ?? "-") \(entry.version ?? "") — \(entry.status), "
-                  + "\(entry.moves.count) path(s)" + (entry.forgot ? ", receipt forgotten (copy kept)" : ""))
+            let manifest = entry.manifest
+            print("\(manifest.name)" + (entry.due ? "  [due]" : ""))
+            print("  \(manifest.kind) \(manifest.packageIdentifier ?? "-") \(manifest.version ?? "") — \(manifest.status), "
+                  + "\(manifest.moves.count) path(s)" + (manifest.forgot ? ", receipt forgotten (copy kept)" : ""))
+            print("  \(Self.text(entry.size))" + (entry.ageDays.map { ", \($0) day(s) old" } ?? "")
+                  + (entry.system ? ", root-owned quarantine" : ""))
         }
-        print("\nrestore: launchkeeper quarantine restore <name> · delete for good: launchkeeper quarantine purge <name>")
+        let total = entries.reduce(EntrySize.zero) { $0 + $1.size }
+        let dueEntries = entries.filter(\.due)
+        print("\n\(entries.count) entr\(entries.count == 1 ? "y" : "ies"), \(Self.text(total))")
+        if !due, !dueEntries.isEmpty {
+            print("\(dueEntries.count) due (older than \(days) days), "
+                  + "\(Self.text(dueEntries.reduce(EntrySize.zero) { $0 + $1.size })) — `launchkeeper quarantine list --due`")
+        }
+        print("restore: launchkeeper quarantine restore <name> · delete for good: launchkeeper quarantine purge <name>")
+    }
+
+    /// "≥ 1.2 MB in 34 file(s)" — decimal units as Finder counts them, and
+    /// always with a point: the user's locale must not change the digits.
+    static func text(_ size: EntrySize) -> String {
+        (size.complete ? "" : "≥ ") + bytes(size.bytes) + " in \(size.files) file(s)"
+    }
+
+    /// A byte count in B, KB, MB, GB or TB (powers of 1000).
+    static func bytes(_ count: Int64) -> String {
+        guard count >= 1000 else { return "\(max(0, count)) B" }
+        var value = Double(count)
+        var unit = "B"
+        // 999.5 and up would print as "1000": such a value belongs to the next unit.
+        for next in ["KB", "MB", "GB", "TB"] where value >= 999.5 { value /= 1000; unit = next }
+        return String(format: value >= 99.95 ? "%.0f %@" : "%.1f %@", locale: Locale(identifier: "en_US_POSIX"), value, unit)
     }
 }
 
@@ -1403,7 +1496,7 @@ struct LaunchKeeper: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "launchkeeper",
         abstract: """
-        Background-service inventory + app correlation + gated remediation + cleanup + watch (V0.15.0).
+        Background-service inventory + app correlation + gated remediation + cleanup + watch (V0.16.0).
 
         Dry-run is the default: disable/enable/remove/restore only show a plan
         unless --apply is given. `remove` deletes only an orphaned launch
@@ -1414,7 +1507,7 @@ struct LaunchKeeper: ParsableCommand {
         match a package's bill of materials into a quarantine — restorable;
         `quarantine purge` is the one real deletion.
         """,
-        version: "0.15.0",
+        version: "0.16.0",
         subcommands: [ListCommand.self, InspectCommand.self, DoctorCommand.self, ReceiptsCommand.self,
                       SnapshotCommand.self, DiffCommand.self,
                       BackgroundCommand.self,

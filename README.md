@@ -1,4 +1,4 @@
-# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.15.0)
+# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.16.0)
 
 > Formerly **btmctl** (releases up to v0.5.0 were published under that name). Same core, same
 > guarantees; data moved from `~/Library/Logs/btmctl` and `~/Library/Application Support/btmctl`
@@ -677,7 +677,7 @@ There are two quarantines and two sets of snapshots, by who wrote them:
 
 | tree | written by | holds |
 |---|---|---|
-| `~/Library/Application Support/launchkeeper/` | the CLI, as you (moves that need root go through `sudo`) | `quarantine/`, `backups/`, `config-snapshots/`, `btm-snapshots/`, `inventory/`, `history/` (V0.15) |
+| `~/Library/Application Support/launchkeeper/` | the CLI, as you (moves that need root go through `sudo`) | `quarantine/`, `backups/`, `config-snapshots/`, `btm-snapshots/`, `inventory/`, `history/` (V0.15), `quarantine-settings.json` (V0.16) |
 | `/Library/Application Support/launchkeeper/` | only the LaunchKeeper app's privileged helper (root) | `quarantine/`, `backups/`, `config-snapshots/` |
 
 Root never keeps its bookkeeping in a user's home: any process of that user
@@ -690,6 +690,46 @@ the CLI then says that it could not record the new status there (the
 helper's entries are read-only for you). Purging one is always `sudo rm -rf`;
 the LaunchKeeper app purges them through its helper. The audit log stays per user
 (`~/Library/Logs/launchkeeper/operations.log`).
+
+### Size and age of the quarantine (V0.16)
+
+```bash
+launchkeeper quarantine list                        # every entry with size, age and a total
+launchkeeper quarantine list --due                  # only entries old enough to be suggested for deletion
+launchkeeper quarantine list --suggest-after-days 30   # change the threshold (0 = never suggest)
+```
+
+`quarantine list` says what each entry takes up on disk — its whole folder:
+the moved files, the receipt copies and the manifest — and how old it is:
+
+```
+2026-09-26-153926Z-uninstall-ai.abacus.abacusai  [due]
+  uninstall ai.abacus.abacusai 1.106.2300 — applied-ok, 0 path(s), receipt forgotten (copy kept)
+  4.0 MB in 3 file(s), 104 day(s) old
+
+22 entries, 7.3 MB in 125 file(s)
+1 due (older than 90 days), 4.0 MB in 3 file(s) — `launchkeeper quarantine list --due`
+```
+
+- **Size** is allocated space (blocks), the most a purge can free; files
+  that share their blocks (APFS clones) are counted in full, a file with
+  several names once. The walk follows no link — a link is counted as a
+  link — and stays on the entry's volume.
+- **`≥`** marks a lower bound: part of the entry could not be read. A
+  quarantined file keeps its owner and mode, so this happens in the
+  root-owned quarantine when you list it as yourself; `sudo launchkeeper
+  quarantine list` reads all of it. More than 500 000 files in one entry
+  also stop the count as a lower bound.
+- **`[due]`** is a suggestion and nothing more: the entry is older than the
+  threshold (90 days unless you set another; `0` switches the suggestion
+  off). launchkeeper never deletes on its own — `quarantine purge <name>
+  --apply` stays the one real deletion, per entry. A run still `planned`,
+  a restored entry and an entry whose date cannot be read are never due.
+- The threshold is kept in
+  `~/Library/Application Support/launchkeeper/quarantine-settings.json`
+  (mode 0600) and shared with the LaunchKeeper app. Root does not write it.
+- `--json` keeps the manifest's keys and adds `size` (`bytes`, `files`,
+  `complete`), `ageDays`, `due` and `system` (the root-owned quarantine).
 
 ### Leftover entries (V0.8.1)
 

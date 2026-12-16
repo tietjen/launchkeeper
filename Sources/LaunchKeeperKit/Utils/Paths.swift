@@ -31,6 +31,10 @@ public enum LaunchKeeperPaths {
     public static func quarantine(home: String) -> String {
         home + "/Library/Application Support/\(productName)/quarantine"
     }
+    /// V0.16: after how many days a quarantine entry is suggested for deletion.
+    public static func quarantineSettings(home: String) -> String {
+        home + "/Library/Application Support/\(productName)/quarantine-settings.json"
+    }
     /// V0.15: what launchkeeper really did, one JSON line per run.
     public static func history(home: String) -> String {
         home + "/Library/Application Support/\(productName)/history"
