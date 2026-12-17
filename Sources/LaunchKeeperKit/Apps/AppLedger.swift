@@ -70,10 +70,11 @@ extension AppIdentity {
     /// The `Info.plist` of an iPhone or iPad app installed on the Mac: the
     /// outer `.app` is a wrapper without `Contents`, the real bundle lies
     /// in its `Wrapper` folder. Only a wrapper with exactly one real
-    /// bundle inside is read.
+    /// bundle inside is read, and only when there is no `Contents` at all:
+    /// a Mac app with a broken `Info.plist` is not a wrapper.
     private static func wrappedInfo(_ path: String, disk: DiskView) -> [String: Any]? {
         let wrapper = path + "/Wrapper"
-        guard disk.type(wrapper) == .typeDirectory else { return nil }
+        guard disk.type(path + "/Contents") == nil, disk.type(wrapper) == .typeDirectory else { return nil }
         let inner = ((try? disk.fileManager.contentsOfDirectory(atPath: disk.disk(wrapper))) ?? [])
             .filter { $0.hasSuffix(".app") && disk.type(wrapper + "/" + $0) == .typeDirectory }
         guard inner.count == 1 else { return nil }

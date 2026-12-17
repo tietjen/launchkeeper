@@ -118,12 +118,7 @@ public enum AppGrouping {
                              realPath: (String) -> String = { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path })
         -> [AppGroup] {
         var groups: [String: AppGroup] = [:]
-        // Every path an installed app answers to: its own and its real one.
-        var byPath: [String: AppIdentity] = [:]
-        for app in apps {
-            byPath[realPath(app.path)] = app
-            byPath[app.path] = app
-        }
+        let byPath = pathMap(apps, realPath: realPath)
         let teams = Dictionary(grouping: apps.filter { $0.teamIdentifier != nil }, by: { $0.teamIdentifier! })
 
         for item in items {
@@ -153,6 +148,23 @@ public enum AppGrouping {
     }
 
     // MARK: Rules
+
+    /// Every path an installed app answers to: its own, and its real one
+    /// when it is a link. An app's own path is never given to another app:
+    /// a link in ~/Applications that points at /Applications/Writer.app —
+    /// anyone can make one — must not take Writer's items (review
+    /// 2026-12-16). A real path two links share is nobody's.
+    static func pathMap(_ apps: [AppIdentity], realPath: (String) -> String) -> [String: AppIdentity] {
+        var byPath: [String: AppIdentity] = [:]
+        for app in apps { byPath[app.path] = app }
+        var real: [String: [AppIdentity]] = [:]
+        for app in apps {
+            let resolved = realPath(app.path)
+            if resolved != app.path { real[resolved, default: []].append(app) }
+        }
+        for (path, owners) in real where owners.count == 1 && byPath[path] == nil { byPath[path] = owners[0] }
+        return byPath
+    }
 
     /// Where an item ended up.
     private enum Tie {
@@ -185,7 +197,17 @@ public enum AppGrouping {
         // helper next to its app (`…/Application Support/<Vendor>/Agent.app`)
         // is still, likely, that app's: by a longer identifier or the team.
         if let elsewhere = located.first {
-            if let (app, rule, detail) = looseTie(item, apps: apps, teams: teams, exactCounts: false) {
+            // A copy — the item carries an installed app's own identifier —
+            // stays with its own bundle, whoever signed it. And the team
+            // speaks only for a bundle in an Application Support folder,
+            // where vendors keep helpers: a build in DerivedData, an app
+            // in the Trash or a second product of the vendor in Downloads
+            // is not the one installed app's (review 2026-12-16).
+            let own = item.bundleIdentifier?.lowercased() ?? ""
+            let isCopy = !own.isEmpty && apps.contains { $0.bundleIdentifier.lowercased() == own }
+            let vendorPlace = elsewhere.contains("/Library/Application Support/")
+            if !isCopy, let (app, rule, detail) = looseTie(item, apps: apps, teams: teams, exactCounts: false,
+                                                           team: vendorPlace) {
                 return .app(app, rule, detail + "; lies in \(elsewhere)")
             }
             return .bundle(elsewhere)
@@ -225,8 +247,9 @@ public enum AppGrouping {
     /// - Parameter exactCounts: Whether a name that IS an app's identifier
     ///   counts as a prefix tie. Not for an item that lies in another
     ///   bundle — there, the same identifier means a copy, not a helper.
+    /// - Parameter team: Whether the signing team may tie the item.
     private static func looseTie(_ item: BackgroundItem, apps: [AppIdentity], teams: [String: [AppIdentity]],
-                                 exactCounts: Bool) -> (AppIdentity, AppTieRule, String)? {
+                                 exactCounts: Bool, team allowTeam: Bool = true) -> (AppIdentity, AppTieRule, String)? {
         // The longest identifier wins: `com.vendor.app.agent` is the agent
         // app's, not `com.vendor.app`'s, when both are installed. A label
         // that IS the identifier counts as a prefix tie at best — a label
@@ -245,7 +268,7 @@ public enum AppGrouping {
             }
             return nil
         }
-        if let team = item.teamIdentifier, let sameTeam = teams[team], sameTeam.count == 1 {
+        if allowTeam, let team = item.teamIdentifier, let sameTeam = teams[team], sameTeam.count == 1 {
             return (sameTeam[0], .onlyAppOfTeam, "signed by team \(team), whose only installed app this is")
         }
         return nil

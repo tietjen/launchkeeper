@@ -376,6 +376,10 @@ final class AppLedgerTests: XCTestCase {
         // Two bundles in one wrapper: which one is the app is not ours to guess.
         plist("/Applications/Listen.app/Wrapper/Other.app/Info.plist", ["CFBundleIdentifier": "com.vendor.other"])
         XCTAssertNil(AppIdentity.read(bundlePath: "/Applications/Listen.app", disk: disk))
+        // A Mac app with a broken Info.plist is not a wrapper, whatever lies in a Wrapper folder.
+        folder("/Applications/Broken.app/Contents")
+        plist("/Applications/Broken.app/Wrapper/Inner.app/Info.plist", ["CFBundleIdentifier": "com.vendor.inner"])
+        XCTAssertNil(AppIdentity.read(bundlePath: "/Applications/Broken.app", disk: disk))
     }
 
     func testTheAppListReadsLinkedBundlesOnlyOutsideProtectedFoldersAndNoPlaceholders() {

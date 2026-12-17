@@ -115,6 +115,48 @@ final class AppGroupingTests: XCTestCase {
         XCTAssertEqual(member("stranger", in: groups)?.group.kind, .otherBundle)
     }
 
+    func testASignedCopyOrAnotherProductElsewhereIsNotTheInstalledApps() {
+        let groups = grouped([
+            // Same identifier, same team, in the Trash: a copy, not a helper.
+            item("trashed", executable: "/Users/alice/.Trash/Writer.app/Contents/MacOS/Writer",
+                 bundleID: "com.vendor.Writer", team: "TEAMWRITER"),
+            item("build", executable: "/Users/alice/Library/Developer/Xcode/DerivedData/W/Writer.app/Contents/MacOS/Writer",
+                 label: "com.vendor.Writer", bundleID: "COM.VENDOR.WRITER", team: "TEAMWRITER"),
+            // The vendor's second product, not installed: the team alone ties nothing there.
+            item("second", executable: "/Users/alice/Downloads/Painter.app/Contents/MacOS/p",
+                 bundleID: "com.vendor.Painter", team: "TEAMWRITER"),
+            // A copy even inside an Application Support folder.
+            item("kept", executable: "/Library/Application Support/Old/Writer.app/Contents/MacOS/Writer",
+                 bundleID: "com.vendor.Writer", team: "TEAMWRITER"),
+        ], apps: apps)
+        XCTAssertEqual(member("trashed", in: groups)?.group.id, "/Users/alice/.Trash/Writer.app")
+        XCTAssertEqual(member("build", in: groups)?.group.kind, .otherBundle)
+        XCTAssertEqual(member("second", in: groups)?.group.id, "/Users/alice/Downloads/Painter.app")
+        XCTAssertEqual(member("kept", in: groups)?.group.kind, .otherBundle)
+        XCTAssertNil(groups.first { $0.app == writer })
+    }
+
+    func testALinkNeverTakesAnotherAppsOwnPathAndASharedRealPathIsNobodys() {
+        let link = AppIdentity(bundleIdentifier: "org.fake.Link", name: "Link", path: "/Users/alice/Applications/X.app")
+        let one = AppIdentity(bundleIdentifier: "org.a.One", name: "One", path: "/Applications/One.app")
+        let two = AppIdentity(bundleIdentifier: "org.a.Two", name: "Two", path: "/Users/alice/Applications/Two.app")
+        let real: (String) -> String = {
+            switch $0 {
+            case "/Users/alice/Applications/X.app": return "/Applications/Writer.app"
+            case "/Applications/One.app", "/Users/alice/Applications/Two.app": return "/opt/shared/Tool.app"
+            default: return $0
+            }
+        }
+        let items = [item("w", executable: "/Applications/Writer.app/Contents/MacOS/w"),
+                     item("s", executable: "/opt/shared/Tool.app/Contents/MacOS/t")]
+        // In both orders: the result must not depend on who is listed first.
+        for list in [[link, writer, one, two], [two, one, writer, link]] {
+            let groups = AppGrouping.group(items, apps: list, exists: { _ in true }, realPath: real)
+            XCTAssertEqual(member("w", in: groups)?.group.app, writer)
+            XCTAssertEqual(member("s", in: groups)?.group.kind, .otherBundle)
+        }
+    }
+
     func testAnAppThatIsALinkIsKnownByItsRealPathAndTwinsShowTheirPaths() {
         let linked = AppIdentity(bundleIdentifier: "org.tools.Tool", name: "Tool", path: "/Applications/Tool.app")
         let twin = AppIdentity(bundleIdentifier: "org.tools.Tool", name: "Tool", path: "/Applications/Tool Two.app")

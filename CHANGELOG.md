@@ -5,6 +5,24 @@ All notable changes to this project are documented here. The format follows
 semantic versioning once 1.0 is reached. Releases up to 0.4.5 were published
 under the former name **btmctl**.
 
+## [0.17.2] — 2026-12-17
+
+### Fixed
+- **`list --by-app`: a signed copy is not the installed app's.** An item
+  that lies in another bundle and carries an installed app's own identifier
+  — a build in DerivedData, an app in the Trash — stays with its own
+  bundle even when the same team signed it. The team rule now speaks for a
+  bundle outside the application folders only when it lies in an
+  `Application Support` folder, where vendors keep their helpers; a second
+  product of the vendor in Downloads is no longer put under the one
+  installed app.
+- **`list --by-app`: a link cannot take another app's items.** An app that
+  is a link (`~/Applications/X.app` → `/Applications/Writer.app`) no longer
+  replaces the path of the app it points at; before, Writer's items could
+  stand under the link as certain. A real path two links share ties nothing.
+- **`apps`: a Mac app with a broken `Info.plist` is not read as an iPhone
+  wrapper** just because it has a `Wrapper` folder.
+
 ## [0.17.1] — 2026-12-16
 
 ### Fixed
