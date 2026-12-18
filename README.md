@@ -1,4 +1,4 @@
-# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.18.0)
+# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.19.0)
 
 > Formerly **btmctl** (releases up to v0.5.0 were published under that name). Same core, same
 > guarantees; data moved from `~/Library/Logs/btmctl` and `~/Library/Application Support/btmctl`
@@ -677,7 +677,7 @@ There are two quarantines and two sets of snapshots, by who wrote them:
 
 | tree | written by | holds |
 |---|---|---|
-| `~/Library/Application Support/launchkeeper/` | the CLI, as you (moves that need root go through `sudo`) | `quarantine/`, `backups/`, `config-snapshots/`, `btm-snapshots/`, `inventory/`, `history/` (V0.15), `quarantine-settings.json` (V0.16), `ledger/` (V0.18) |
+| `~/Library/Application Support/launchkeeper/` | the CLI, as you (moves that need root go through `sudo`) | `quarantine/`, `backups/`, `config-snapshots/`, `btm-snapshots/`, `inventory/`, `history/` (V0.15), `quarantine-settings.json` (V0.16), `ledger/` (V0.18), `watch/` (V0.19, the app service's autostart watch) |
 | `/Library/Application Support/launchkeeper/` | only the LaunchKeeper app's privileged helper (root) | `quarantine/`, `backups/`, `config-snapshots/` |
 
 Root never keeps its bookkeeping in a user's home: any process of that user
@@ -1073,6 +1073,37 @@ the part BlockBlock/KnockKnock cover and Autoruns does not. Read-only.
 
 Live check (2026-09-26): an empty `~/.zlogin` was reported `NEW` one
 second after it appeared and `GONE` after it was removed.
+
+### The watch in the app's service (V0.19)
+
+`launchkeeper watch` ends with its terminal, and its reference inventory
+with it. The LaunchKeeper app's per-user service runs the same comparison
+with the kit's `AutostartAgent` — the CLI installs no service of its own.
+What is different there:
+
+- **The reference is kept on disk**
+  (`~/Library/Application Support/launchkeeper/watch/baseline.json`,
+  0700/0600). The first check after a login compares with the last check
+  before the logout. A reference written by another kit version is
+  replaced, not compared.
+- **No Background Task Management, no signatures, nothing in the user's
+  folders.** `sfltool dumpbtm` asks for Touch ID without root, and opening
+  a file in Documents or Downloads makes macOS ask for access — a process
+  without a window must cause neither. Entries only BTM knows are seen by
+  the app's own watch and by `launchkeeper watch`.
+- **Off by default.** The app writes `watch/settings.json`
+  (`background`, `notify`); the service follows that file and takes
+  nothing else from anyone. Turned off, the reference is deleted — what
+  changes while nobody was asked to look is not news later.
+- **One reporter at a time.** While the app's own watch runs
+  (`watch/app.json`, written by a process that still exists), the service
+  only moves its reference on. With the app open but its watch off, the
+  service reports; what the app did itself gets the same note as in the
+  app and no notification.
+- **Pace.** A check five seconds after a file event on an autostart
+  location, at least a minute apart, and every 30 minutes without one.
+- Changes go to the shared `watch.log`; `launchkeeper doctor` shows the
+  service's state (`watch/agent.json`).
 
 To keep it running, write a LaunchAgent yourself (launchkeeper never
 installs one on its own) — e.g. `~/Library/LaunchAgents/local.launchkeeper.watch.plist`:

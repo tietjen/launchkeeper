@@ -372,6 +372,20 @@ struct DoctorCommand: ParsableCommand {
         }
     }
 
+    /// The line about the app service's autostart watch (V0.19).
+    private static func watchLine(_ store: AutostartWatchStore) -> String {
+        guard let status = store.status(), status.processExists else {
+            return "Background watch: no service runs (the LaunchKeeper app brings it)"
+        }
+        guard status.enabled else { return "Background watch: off (process \(status.pid), \(status.version))" }
+        var line = "Background watch: on (process \(status.pid), \(status.version))"
+        if let entries = status.entries { line += ", \(entries) entries in the reference" }
+        if let last = status.lastCheck { line += ", last check " + LedgerCommand.day(last) }
+        if let skip = status.lastSkip { line += " — last scan skipped: \(skip)" }
+        if !status.fileEvents { line += " — no file events, interval only" }
+        return line
+    }
+
     /// The ledger line of the report (V0.18).
     private static func ledgerLine(_ store: LedgerStore) -> String {
         guard let state = store.state() else { return "Ledger: not started (`launchkeeper ledger update`)" }
@@ -405,6 +419,7 @@ struct DoctorCommand: ParsableCommand {
         }
         print("  \(access == .denied ? "!" : ".") \(Self.accessLine(access))")
         print("  . \(Self.ledgerLine(LedgerStore()))")
+        print("  . \(Self.watchLine(AutostartWatchStore()))")
         if report.warnings.isEmpty {
             print("  no warnings")
         } else {
@@ -563,7 +578,7 @@ struct WatchCommand: ParsableCommand {
 final class WatchSession: @unchecked Sendable {
     private let queue = DispatchQueue(label: "launchkeeper.watch")
     private let watcher: InventoryWatcher
-    private let log = WatchLog(path: LaunchKeeperPaths.logs(home: NSHomeDirectory()) + "/watch.log")
+    private let log = WatchEventLog()
     private let runner = SystemCommandRunner()
     private let json: Bool
     private let notify: Bool
@@ -639,25 +654,6 @@ final class WatchSession: @unchecked Sendable {
             }
         }
         fflush(stdout)
-    }
-}
-
-/// JSON lines, append-only, next to the audit log.
-struct WatchLog {
-    let path: String
-
-    func append(_ event: WatchEvent) {
-        guard let data = try? JSONEncoder().encode(event) else { return }
-        let line = data + Data("\n".utf8)
-        let fm = FileManager.default
-        try? fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        if let handle = FileHandle(forWritingAtPath: path) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: line)
-        } else {
-            fm.createFile(atPath: path, contents: line)
-        }
     }
 }
 
@@ -1849,7 +1845,7 @@ struct LaunchKeeper: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "launchkeeper",
         abstract: """
-        Background-service inventory + app correlation + gated remediation + cleanup + watch (V0.18.0).
+        Background-service inventory + app correlation + gated remediation + cleanup + watch (V0.19.0).
 
         Dry-run is the default: disable/enable/remove/restore only show a plan
         unless --apply is given. `remove` deletes only an orphaned launch
@@ -1860,7 +1856,7 @@ struct LaunchKeeper: ParsableCommand {
         match a package's bill of materials into a quarantine — restorable;
         `quarantine purge` is the one real deletion.
         """,
-        version: "0.18.0",
+        version: "0.19.0",
         subcommands: [ListCommand.self, InspectCommand.self, DoctorCommand.self, ReceiptsCommand.self,
                       SnapshotCommand.self, DiffCommand.self,
                       BackgroundCommand.self,

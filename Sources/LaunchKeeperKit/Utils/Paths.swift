@@ -43,6 +43,11 @@ public enum LaunchKeeperPaths {
     public static func ledger(home: String) -> String {
         home + "/Library/Application Support/\(productName)/ledger"
     }
+    /// V0.19: what the autostart watch of the app's service remembers —
+    /// its reference inventory, its settings, who is watching.
+    public static func watchState(home: String) -> String {
+        home + "/Library/Application Support/\(productName)/watch"
+    }
     /// V0.12: launchkeeper's root-owned tree for everything that needs
     /// administrator rights. Root never keeps its bookkeeping in a user's
     /// home: every directory there can be renamed or symlinked by any

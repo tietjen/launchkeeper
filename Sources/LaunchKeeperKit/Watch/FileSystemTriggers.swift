@@ -11,6 +11,7 @@ public final class FileSystemTriggers: @unchecked Sendable {
     private let paths: WatchPaths
     private let queue: DispatchQueue
     private let onRelevant: (String) -> Void
+    private let isRelevant: @Sendable (String) -> Bool
     #if canImport(CoreServices)
     private var stream: FSEventStreamRef?
     #endif
@@ -19,6 +20,7 @@ public final class FileSystemTriggers: @unchecked Sendable {
         self.paths = paths
         self.queue = queue
         self.onRelevant = onRelevant
+        self.isRelevant = paths.matcher()
     }
 
     /// false when FSEvents could not be started (the interval still runs).
@@ -32,7 +34,7 @@ public final class FileSystemTriggers: @unchecked Sendable {
             guard let info else { return }
             let me = Unmanaged<FileSystemTriggers>.fromOpaque(info).takeUnretainedValue()
             guard let list = Unmanaged<CFArray>.fromOpaque(eventPaths).takeUnretainedValue() as? [String] else { return }
-            for path in list.prefix(count) where me.paths.isRelevant(path) {
+            for path in list.prefix(count) where me.isRelevant(path) {
                 me.onRelevant(path)
             }
         }

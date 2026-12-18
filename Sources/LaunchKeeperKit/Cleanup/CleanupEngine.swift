@@ -525,7 +525,7 @@ public struct CleanupEngine {
                           ["refused: '\(id)' is not a (non-Apple) bundle identifier — exact ids: `launchkeeper leftovers`"])
         }
         let scanner = leftoverScanner()
-        let paths = scanner.candidates()[id] ?? []
+        let paths = scanner.candidates(only: id)[id] ?? []
         guard !paths.isEmpty else {
             return finish(.refused("no leftovers"), ["refused: nothing named '\(id)' in the leftover locations"])
         }

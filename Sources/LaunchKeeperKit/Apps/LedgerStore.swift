@@ -318,19 +318,7 @@ extension LedgerAgentStatus {
     /// Whether the process that wrote this status still exists: its id is
     /// taken, by a process that started no later than the status says —
     /// a process id is handed out again once its owner is gone.
-    public var processExists: Bool {
-        guard pid > 0 else { return false }
-        var info = kinfo_proc()
-        var size = MemoryLayout<kinfo_proc>.stride
-        var name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        // No answer or an empty one: there is no such process.
-        guard sysctl(&name, UInt32(name.count), &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else {
-            return false
-        }
-        // A minute of slack: the process notes its own start a moment
-        // after the kernel does, and the status carries whole seconds.
-        return Double(info.kp_proc.p_un.__p_starttime.tv_sec) <= started.timeIntervalSince1970 + 60
-    }
+    public var processExists: Bool { ProcessCheck.exists(pid: pid, started: started) }
 }
 
 /// What reading the ledger found.
@@ -560,78 +548,25 @@ public struct LedgerStore: Sendable {
     /// Removes temporary files a writer left when it was stopped between
     /// writing and renaming. Called with the lock held: no writer is at work.
     private func sweep() {
-        for folder in [directory, recordsDirectory] {
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
-            where name.hasPrefix(".") && name.hasSuffix(".tmp") {
-                unlink(folder + "/" + name)
-            }
-        }
+        for folder in [directory, recordsDirectory] { StateFiles.sweep(folder) }
     }
+
+    /// The shared precautions for state files, with this store's user.
+    private var files: StateFiles { StateFiles(label: "ledger", euid: euid) }
 
     /// Encodes a value and puts it in place of `name` by renaming a
     /// finished file: readers never see a half-written one.
     private func write<T: Encodable>(_ value: T, to folder: String, name: String) -> String? {
-        guard euid() != 0 else { return "ledger: not written as root" }
-        if let failure = prepare(directory) ?? prepare(folder) { return failure }
-        guard let data = try? Self.encoder.encode(value) else { return "ledger: \(name) could not be encoded" }
-        let temporary = folder + "/." + name + ".\(getpid()).tmp"
-        unlink(temporary)
-        // O_EXCL: the file is ours and new — a link planted under the name is not written through.
-        let fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { return "ledger: \(String(cString: strerror(errno)))" }
-        let written = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
-        // On disk before it takes the record's place: after a power cut
-        // the name must not point at an empty file.
-        fsync(fd)
-        close(fd)
-        guard written == data.count else {
-            unlink(temporary)
-            return "ledger: short write"
-        }
-        guard rename(temporary, folder + "/" + name) == 0 else {
-            let why = String(cString: strerror(errno))
-            unlink(temporary)
-            return "ledger: \(why)"
-        }
-        return nil
+        files.write(value, in: folder == directory ? [directory] : [directory, folder], name: name)
     }
 
     /// Makes sure `path` is a real directory of this user, closed to others.
-    private func prepare(_ path: String) -> String? {
-        do {
-            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-        } catch { return "ledger: \(error.localizedDescription)" }
-        var info = stat()
-        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return "ledger: \(path) is not a directory" }
-        guard info.st_uid == euid() else { return "ledger: \(path) belongs to another user" }
-        if info.st_mode & 0o777 != 0o700 { chmod(path, 0o700) }
-        return nil
-    }
+    private func prepare(_ path: String) -> String? { files.prepare(path) }
 
     /// Reads and decodes one file: a regular file under `fileLimit`, never
     /// through a link, never waiting for a pipe.
     private static func decode<T: Decodable>(_ type: T.Type, at path: String) -> T? {
-        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { return nil }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= fileLimit,
-              let data = try? handle.readToEnd() else { return nil }
-        return try? decoder.decode(type, from: data)
-    }
-
-    private static var encoder: JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes, .prettyPrinted]
-        return encoder
-    }
-
-    private static var decoder: JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
+        StateFiles.decode(type, at: path, limit: fileLimit)
     }
 }
 

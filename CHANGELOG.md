@@ -5,6 +5,54 @@ All notable changes to this project are documented here. The format follows
 semantic versioning once 1.0 is reached. Releases up to 0.4.5 were published
 under the former name **btmctl**.
 
+## [0.19.0] — 2026-12-18
+
+### Added
+- **The autostart watch for a service (`AutostartWatch`, `AutostartAgent`).**
+  What `launchkeeper watch` does in a terminal, for a process nobody sees —
+  the LaunchKeeper app runs it in its per-user service. The reference
+  inventory lies on disk
+  (`~/Library/Application Support/launchkeeper/watch/baseline.json`), so
+  the first check after a login compares with the last one before the
+  logout: what was installed in between is reported. Off until the
+  settings file in that directory says otherwise; turned off, the
+  reference is forgotten.
+- It never reads Background Task Management (`sfltool dumpbtm` would ask
+  for Touch ID), checks no signatures and opens nothing in the user's own
+  folders — `ScanOptions.avoidUserFolders` keeps the shell scanner from
+  following `source` lines into Documents, Desktop, Downloads, iCloud or
+  other volumes.
+- While the LaunchKeeper app's own watch runs, the service only moves its
+  reference on and leaves the reporting to the app; what the app did
+  itself is logged with a note and not notified.
+- `doctor` says whether the service's watch runs, how many entries its
+  reference holds and when it last checked.
+- Kit: `AutostartWatchStore`, `AutostartBaseline`, `AutostartWatchSettings`,
+  `AutostartWatchStatus`, `WatchAppPresence`, `WatchEventLog`,
+  `InventoryWatcher.events(before:after:…)`, `ProcessCheck`.
+
+### Changed
+- **The ports an entry listens on are no longer a change** for `watch`
+  (and the app's watch) unless `--state` is given: a service that
+  is not listening yet right after a login is not a changed configuration.
+  `diff` is unchanged.
+
+### Fixed
+- **A queue of leftover removals took minutes.** Every single
+  `leftovers remove` (and each such item in the app's queue, once for the
+  plan and once for the run) measured the leftovers of every app on the
+  Mac before it looked at its own. It now looks for its own identifier
+  only. Measuring a large folder also no longer piles up memory (seen
+  live: 4.9 GB).
+
+### Safety
+- The watch's files are written like the ledger's: only as the user,
+  never as root, directory 0700, files 0600, replaced by renaming a
+  finished file, never through a link. The shared `watch.log` is opened
+  with `O_NOFOLLOW` and appended in one write.
+- A reference written by another version, or an incomplete scan, is never
+  compared — nothing shows up as "removed" because a source was silent.
+
 ## [0.18.0] — 2026-12-18
 
 ### Added

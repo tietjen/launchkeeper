@@ -25,6 +25,24 @@ public struct WatchEvent: Codable, Equatable, Sendable {
     public var trigger: String
     public var note: String?
 
+    /// Creates an event.
+    public init(timestamp: String, kind: Kind, key: String? = nil, displayName: String? = nil, category: String? = nil,
+                path: String? = nil, changes: [InventoryDiff.Change], trigger: String, note: String? = nil) {
+        self.timestamp = timestamp
+        self.kind = kind
+        self.key = key
+        self.displayName = displayName
+        self.category = category
+        self.path = path
+        self.changes = changes
+        self.trigger = trigger
+        self.note = note
+    }
+
+    /// Note of an event the LaunchKeeper app caused itself (an action it
+    /// executed) — listed, never notified. Stored in the shared log.
+    public static let ownActionNote = "caused by a LaunchKeeper app action"
+
     /// One line for the terminal / a notification.
     public var summary: String {
         switch kind {
@@ -74,7 +92,22 @@ public final class InventoryWatcher: @unchecked Sendable {
                                note: "\(shown) entries — changes from here on are reported")]
         }
         baseline = report.items
-        let diff = InventoryDiff.compare(before: previous, after: report.items, includeState: includeState,
+        return Self.events(before: previous, after: report.items, includeAll: includeAll, includeState: includeState,
+                           stamp: stamp, trigger: trigger)
+    }
+
+    /// What differs between two complete inventories, as watch events.
+    /// - Parameters:
+    ///   - before: The reference.
+    ///   - after: The inventory now.
+    ///   - includeAll: Also Apple's internals.
+    ///   - includeState: Also loaded/running changes and listening processes.
+    ///   - stamp: The events' timestamp (ISO 8601).
+    ///   - trigger: What set the scan off.
+    /// - Returns: Added, removed and changed entries, in that order.
+    public static func events(before: [BackgroundItem], after: [BackgroundItem], includeAll: Bool, includeState: Bool,
+                              stamp: String, trigger: String) -> [WatchEvent] {
+        let diff = InventoryDiff.compare(before: before, after: after, includeState: includeState,
                                          beforeLabel: "baseline", afterLabel: "now").filtered(includeAll: includeAll)
         func event(_ kind: WatchEvent.Kind, _ entry: InventoryDiff.Entry) -> WatchEvent {
             WatchEvent(timestamp: stamp, kind: kind, key: entry.key, displayName: entry.displayName,
@@ -86,9 +119,18 @@ public final class InventoryWatcher: @unchecked Sendable {
         func configuration(_ entry: InventoryDiff.Entry) -> Bool {
             includeState || entry.type != ItemType.listener.rawValue
         }
+        // The same for the ports noted at the entry that owns the process:
+        // right after a login the service is not listening yet, a minute
+        // later it is — "changed" twice, and nothing was configured.
+        func withoutPorts(_ entry: InventoryDiff.Entry) -> InventoryDiff.Entry? {
+            guard !includeState else { return entry }
+            var kept = entry
+            kept.changes.removeAll { $0.field == "listening" }
+            return kept.changes.isEmpty ? nil : kept
+        }
         return diff.added.filter(configuration).map { event(.added, $0) }
             + diff.removed.filter(configuration).map { event(.removed, $0) }
-            + diff.changed.filter(configuration).map { event(.changed, $0) }
+            + diff.changed.filter(configuration).compactMap(withoutPorts).map { event(.changed, $0) }
     }
 }
 
@@ -131,15 +173,23 @@ public struct WatchPaths: Sendable {
     }
 
     /// Does this reported path concern an autostart source?
-    public func isRelevant(_ reported: String) -> Bool {
-        let path = Self.normalized(reported.hasSuffix("/") ? String(reported.dropLast()) : reported)
-        if files.map(Self.normalized).contains(path) { return true }
-        for root in directEntryRoots.map(Self.normalized) {
-            // The root itself, or a direct entry — not deep inside an app
-            // bundle that updates itself.
-            if path == root { return true }
-            if path.hasPrefix(root + "/"), !path.dropFirst(root.count + 1).contains("/") { return true }
+    public func isRelevant(_ reported: String) -> Bool { matcher()(reported) }
+
+    /// `isRelevant` with its lists prepared once — the stream reports
+    /// every write below the home, so the test runs very often.
+    public func matcher() -> @Sendable (String) -> Bool {
+        let files = Set(self.files.map(Self.normalized))
+        let roots = directEntryRoots.map(Self.normalized)
+        return { reported in
+            let path = Self.normalized(reported.hasSuffix("/") ? String(reported.dropLast()) : reported)
+            if files.contains(path) { return true }
+            for root in roots {
+                // The root itself, or a direct entry — not deep inside an app
+                // bundle that updates itself.
+                if path == root { return true }
+                if path.hasPrefix(root + "/"), !path.dropFirst(root.count + 1).contains("/") { return true }
+            }
+            return false
         }
-        return false
     }
 }

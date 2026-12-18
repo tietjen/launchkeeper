@@ -30,6 +30,11 @@ public struct ScanOptions: Sendable {
     public var scanNetwork: Bool
     /// Package receipts via pkgutil for provenance (V0.6). Enrichment only.
     public var scanReceipts: Bool
+    /// V0.19: do not open files in the user's own folders (Documents,
+    /// Desktop, Downloads, …, other volumes). A process the user does not
+    /// see — the app's service — would make macOS ask for access to them.
+    /// Shell startup files then are not followed into those folders.
+    public var avoidUserFolders = false
     public init(includeUser: Bool = true, includeSystem: Bool = true,
                 scanBTM: Bool = true, scanSignatures: Bool = true, scanExtensions: Bool = true,
                 scanSystemExtensions: Bool = true, scanHelpers: Bool = true,
@@ -349,8 +354,10 @@ public struct ScanCoordinator {
         if options.scanShell {
             // --user-only keeps the scan inside $HOME: no /etc files, no paths.d.
             shell = options.includeSystem
-                ? ShellStartupScanner(fileManager: env.fileManager, home: env.home).scan()
-                : ShellStartupScanner(fileManager: env.fileManager, home: env.home, systemFiles: [], pathsDirectories: []).scan()
+                ? ShellStartupScanner(fileManager: env.fileManager, home: env.home,
+                                      avoidUserFolders: options.avoidUserFolders).scan()
+                : ShellStartupScanner(fileManager: env.fileManager, home: env.home, systemFiles: [], pathsDirectories: [],
+                                      avoidUserFolders: options.avoidUserFolders).scan()
             checks.append(contentsOf: shell.checks)
             warnings.append(contentsOf: shell.warnings)
         } else {

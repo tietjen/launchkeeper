@@ -181,7 +181,10 @@ public struct AppLeftoverScanner {
     }
 
     /// Every bundle-id-named entry in the leftover locations, grouped by id.
-    public func candidates() -> [String: [LeftoverPath]] {
+    /// - Parameter only: Look for this identifier alone. Nothing else is
+    ///   measured then — measuring every app's leftovers for each single
+    ///   removal made a queue of them take minutes (V0.18.1).
+    public func candidates(only: String? = nil) -> [String: [LeftoverPath]] {
         var found: [String: [LeftoverPath]] = [:]
         for location in locations {
             let dir = directory(location)
@@ -193,6 +196,7 @@ public struct AppLeftoverScanner {
                 // claiming "x.plist" as an id with a "plist" part.
                 if location.suffix.isEmpty, ["plist", "savedState", "binarycookies"]
                     .contains((name as NSString).pathExtension) { continue }
+                if let only, id != only { continue }
                 guard AppLeftoverLocations.isBundleIdentifier(id), !AppLeftoverLocations.isExcluded(id) else { continue }
                 let path = dir + "/" + name
                 guard let type = disk.type(path), type == .typeDirectory || type == .typeRegular else { continue }
@@ -212,8 +216,13 @@ public struct AppLeftoverScanner {
         }
         var total: UInt64 = 0
         let enumerator = fm.enumerator(atPath: full)
-        while let entry = enumerator?.nextObject() as? String {
-            if let size = (try? fm.attributesOfItem(atPath: full + "/" + entry))?[.size] as? UInt64 { total += size }
+        // A pool per entry: on a background thread nothing else drains the
+        // attribute dictionaries, and a large container holds hundreds of
+        // thousands of files (seen live: 4.9 GB of them, V0.18.1).
+        while let entry = autoreleasepool(invoking: { enumerator?.nextObject() as? String }) {
+            autoreleasepool {
+                if let size = (try? fm.attributesOfItem(atPath: full + "/" + entry))?[.size] as? UInt64 { total += size }
+            }
         }
         return total
     }

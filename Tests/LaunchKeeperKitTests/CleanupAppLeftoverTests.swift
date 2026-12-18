@@ -74,6 +74,20 @@ final class CleanupAppLeftoverTests: XCTestCase {
         XCTAssertEqual(sources(spotlight: true).presence(of: "org.gone.App").label, "present")
     }
 
+    /// V0.18.1: one removal looks for its own identifier only — a queue of
+    /// removals measured every app's leftovers once per item before.
+    func testLookingForOneIdentifierFindsTheSamePathsAndNothingElse() {
+        gone("org.vim.MacVim")
+        gone("com.other.App")
+        let scanner = AppLeftoverScanner(disk: DiskView(rootPrefix: root), home: home)
+        let all = scanner.candidates()
+        let one = scanner.candidates(only: "org.vim.MacVim")
+        XCTAssertEqual(Set(all.keys), ["org.vim.MacVim", "com.other.App"])
+        XCTAssertEqual(Array(one.keys), ["org.vim.MacVim"])
+        XCTAssertEqual(one["org.vim.MacVim"], all["org.vim.MacVim"], "same paths, kinds and sizes as the full scan")
+        XCTAssertTrue(scanner.candidates(only: "org.none.App").isEmpty)
+    }
+
     func testScanNeedsAppEvidenceAndGroupsByBundleId() {
         gone("org.vim.MacVim")
         write(home + "/Library/Caches/org.swift.swiftpm/manifest.db")                 // a CLI tool

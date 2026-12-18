@@ -92,6 +92,26 @@ public struct ShellStartupScanner {
     let userFiles: [String]
     let systemFiles: [String]
     let pathsDirectories: [String]
+    /// V0.19: sourced files in the user's own folders are named, not read.
+    let avoidUserFolders: Bool
+
+    /// Whether macOS guards a path as the user's own data (Documents,
+    /// Desktop, Downloads, …, iCloud, other volumes): opening a file there
+    /// makes it ask the user for access.
+    /// - Parameters:
+    ///   - path: An absolute path.
+    ///   - home: The user's home.
+    public static func isUserFolder(_ path: String, home: String) -> Bool {
+        let guarded = LedgerExclusions.fixed.map { home + "/" + $0 } + LedgerExclusions.fixedAbsolute
+        // Links resolved: dotfiles often live in Documents or a cloud
+        // folder and are linked into the home. The home's own links are
+        // resolved the same way, so both sides compare alike.
+        func real(_ value: String) -> String { ((value as NSString).standardizingPath as NSString).resolvingSymlinksInPath }
+        let candidates = [(path as NSString).standardizingPath, real(path)]
+        return guarded.flatMap { [$0, real($0)] }.contains { folder in
+            candidates.contains { $0 == folder || $0.hasPrefix(folder + "/") }
+        }
+    }
 
     public static let defaultUserFiles = [".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout",
                                           ".bash_profile", ".bash_login", ".bashrc", ".bash_logout", ".profile"]
@@ -100,8 +120,10 @@ public struct ShellStartupScanner {
 
     public init(fileManager: FileManager = .default, home: String = NSHomeDirectory(),
                 userFiles: [String]? = nil, systemFiles: [String]? = nil,
-                pathsDirectories: [String] = ["/etc/paths.d", "/etc/manpaths.d"]) {
+                pathsDirectories: [String] = ["/etc/paths.d", "/etc/manpaths.d"],
+                avoidUserFolders: Bool = false) {
         self.fileManager = fileManager; self.home = home
+        self.avoidUserFolders = avoidUserFolders
         self.userFiles = userFiles ?? Self.defaultUserFiles.map { home + "/" + $0 }
         self.systemFiles = systemFiles ?? Self.defaultSystemFiles
         self.pathsDirectories = pathsDirectories
@@ -120,7 +142,11 @@ public struct ShellStartupScanner {
         return ShellStartupRecord(kind: kind, path: path, domain: domain,
                                   size: (attrs?[.size] as? Int) ?? text.utf8.count, modified: modified,
                                   lines: parsed.lines, sourced: parsed.sourced, unresolved: parsed.unresolved,
-                                  missingSources: parsed.sourced.filter { !fileManager.fileExists(atPath: $0) },
+                                  // (Not asked about files in the user's folders either.)
+                                  missingSources: parsed.sourced.filter {
+                                      !(avoidUserFolders && Self.isUserFolder($0, home: home))
+                                          && !fileManager.fileExists(atPath: $0)
+                                  },
                                   hints: parsed.hints, sourcedBy: sourcedBy)
     }
 
@@ -129,7 +155,10 @@ public struct ShellStartupScanner {
         var seen = Set<String>()
         var files: [ShellStartupRecord] = []
         for (list, domain) in [(userFiles, ItemDomain.user), (systemFiles, ItemDomain.system)] {
-            for path in list where fileManager.fileExists(atPath: path) {
+            for path in list {
+                // A profile that is a link into the user's folders is not opened either.
+                if avoidUserFolders && Self.isUserFolder(path, home: home) { continue }
+                guard fileManager.fileExists(atPath: path) else { continue }
                 guard let record = record(kind: "profile", path: path, domain: domain) else {
                     result.warnings.append("shell startup file unreadable: \(path)")
                     continue
@@ -141,7 +170,11 @@ public struct ShellStartupScanner {
         // Depth 1: what the profiles source, when it exists.
         var sourcedRecords: [ShellStartupRecord] = []
         for profile in files {
-            for target in profile.sourced where !seen.contains(target) && fileManager.fileExists(atPath: target) {
+            for target in profile.sourced where !seen.contains(target) {
+                // Named by the profile's record either way; only not
+                // touched — asked before anything looks at the file.
+                if avoidUserFolders && Self.isUserFolder(target, home: home) { continue }
+                guard fileManager.fileExists(atPath: target) else { continue }
                 seen.insert(target)
                 if let record = record(kind: "sourced", path: target, domain: profile.domain, sourcedBy: profile.path) {
                     sourcedRecords.append(record)
