@@ -5,6 +5,29 @@ All notable changes to this project are documented here. The format follows
 semantic versioning once 1.0 is reached. Releases up to 0.4.5 were published
 under the former name **btmctl**.
 
+## [0.20.1] — 2026-12-18
+
+What the first run on a real system showed (106 apps).
+
+### Fixed
+- **`updates`: "Steam 6.1 → 6.1".** An app that states no shown version,
+  only a build, was compared by Homebrew's older record instead of its
+  own build. The app's own word comes first again — the build only when
+  it has the form of the offered version ("1201" says nothing against
+  "0.6.0"); Homebrew's record is the floor.
+- **`updates`: universal store apps were "not in the Mac App Store".** A
+  Mac app the store lists only once, under the mobile kind (Kindle,
+  AusweisApp, Prime Video), is now read from that entry; its iOS minimum
+  version is not held against this Mac's macOS.
+  It must be the entry this Mac installed the app from (the store's
+  number, as Spotlight noted it) — a separate iPhone app that kept the
+  identifier is not this app's update.
+- `launchkeeper --help` said "V0.19.0" in 0.20.0. The number now comes
+  from one place.
+- The reason for a store app without an answer no longer blames the Mac
+  store: such an app is usually no longer offered, or was bought in
+  another country's store.
+
 ## [0.20.0] — 2026-12-18
 
 ### Added

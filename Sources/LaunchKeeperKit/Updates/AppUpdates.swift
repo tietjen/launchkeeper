@@ -693,6 +693,19 @@ public struct UpdateChecker: Sendable {
     public var country: String
     /// How many sources are asked at the same time.
     public var parallel = 6
+    /// The store's number of an installed app, as this Mac noted it at
+    /// installation (`nil` when it is not known). Asked only where the
+    /// store's answer alone does not say whether an entry is this app's.
+    public var storeNumber: @Sendable (_ appPath: String) -> Int? = UpdateChecker.spotlightStoreNumber
+
+    /// Reads the store's number of an app from Spotlight's record
+    /// (`kMDItemAppStoreAdamID`). Local; `nil` when Spotlight has none.
+    public static func spotlightStoreNumber(_ appPath: String) -> Int? {
+        let result = SystemCommandRunner().run(command: "/usr/bin/mdls",
+                                               arguments: ["-name", "kMDItemAppStoreAdamID", "-raw", appPath], timeout: 5)
+        guard result.exitCode == 0 else { return nil }
+        return Int(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0 > 0 ? $0 : nil }
+    }
 
     /// Creates a checker.
     public init(fetch: UpdateFetcher = .live(), system: String = UpdateChecker.systemVersion(),
@@ -930,10 +943,11 @@ public struct UpdateChecker: Sendable {
                     let read = StoreEntry(version: version, id: entry["trackId"] as? Int,
                                           released: entry["currentVersionReleaseDate"] as? String,
                                           minimumSystem: entry["minimumOsVersion"] as? String)
-                    if (entry["kind"] as? String) == "mac-software" {
-                        found.entries[id.lowercased()] = read
-                    } else {
-                        found.mobile[id.lowercased()] = read
+                    // Any other kind is nothing an app is read from.
+                    switch entry["kind"] as? String {
+                    case "mac-software": found.entries[id.lowercased()] = read
+                    case "software": found.mobile[id.lowercased()] = read
+                    default: break
                     }
                 }
             }
@@ -948,8 +962,14 @@ public struct UpdateChecker: Sendable {
         status.asks = "itunes.apple.com"
         status.how = "the App Store"
         do {
-            // Each app is read from the entry of its own kind.
-            let entries = fact.mobile ? lookup.mobile : lookup.entries
+            // Each app is read from the entry of its own kind. A Mac app
+            // without a Mac entry may be a universal one (Catalyst, or sold
+            // for all devices as one): the store lists it once, under the
+            // mobile kind, with one version for all. Seen on a real
+            // system: Kindle, AusweisApp, Prime Video.
+            let key = fact.app.bundleIdentifier.lowercased()
+            let universal = !fact.mobile && lookup.entries[key] == nil && lookup.mobile[key] != nil
+            let entries = fact.mobile || universal ? lookup.mobile : lookup.entries
             guard Self.isStoreIdentifier(fact.app.bundleIdentifier) else {
                 status.reason = "the bundle identifier is not a plain name — not asked"
                 return status
@@ -959,9 +979,18 @@ public struct UpdateChecker: Sendable {
                 return status
             }
             guard let entry = entries[fact.app.bundleIdentifier.lowercased()] else {
-                status.reason = fact.mobile ? "not in the App Store of “\(country)” as an iPhone or iPad app"
-                    : "not in the Mac App Store of “\(country)”"
+                status.reason = "not in the App Store of “\(country)” (no longer offered there, or another country's store)"
                 return status
+            }
+            // … but the same identifier can also belong to a separate
+            // iPhone app while the Mac app left the store. Only the
+            // store's number tells them apart: the entry must be the one
+            // this Mac installed the app from.
+            if universal {
+                guard let number = entry.id, storeNumber(fact.app.path) == number else {
+                    status.reason = "the store lists this identifier only for other devices — not compared"
+                    return status
+                }
             }
             guard let installed = fact.app.version else {
                 status.reason = "the installed app states no version"
@@ -970,7 +999,7 @@ public struct UpdateChecker: Sendable {
             status.published = entry.released
             // The store offers this Mac only what runs on it.
             // (A mobile entry states an iOS version — not comparable with this Mac's.)
-            if !fact.mobile, let minimum = entry.minimumSystem, !minimum.isEmpty,
+            if !fact.mobile, !universal, let minimum = entry.minimumSystem, !minimum.isEmpty,
                VersionOrder.isNewer(minimum, than: system) {
                 status.state = .current
                 status.reason = "\(entry.version) needs macOS \(minimum)"
@@ -1036,7 +1065,20 @@ public struct UpdateChecker: Sendable {
             caskDownload(json, into: &status)
             return status
         }
-        guard let installed = fact.app.version ?? fact.caskVersion.map(shownPart) else {
+        // The app's own word first. An app that states no shown version
+        // (Steam: only a build, "6.1") is compared by its build — but only
+        // when the build has the form of what is offered; "1201" says
+        // nothing against "0.6.0". Homebrew's record is the floor either way.
+        func dotted(_ version: String) -> Bool { version.contains(".") }
+        let recorded = fact.caskVersion.map(shownPart)
+        let installed: String
+        if let version = fact.app.version, !version.isEmpty {
+            installed = version
+        } else if let build = fact.build, dotted(build) == dotted(shown) {
+            installed = recorded.map { VersionOrder.isNewer($0, than: build) ? $0 : build } ?? build
+        } else if let recorded {
+            installed = recorded
+        } else {
             status.reason = "the installed app states no version"
             return status
         }

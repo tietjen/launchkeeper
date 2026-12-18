@@ -24,6 +24,8 @@ final class AppUpdatesTests: XCTestCase {
         }
     }
 
+    /// The store numbers this Mac "noted", by app path.
+    private var storeNumbers: [String: Int] = [:]
     private var answers = Server()
     private var asked: [String] { answers.asked }
 
@@ -73,7 +75,10 @@ final class AppUpdatesTests: XCTestCase {
 
     private func checker() -> UpdateChecker {
         let server = answers
-        return UpdateChecker(fetch: UpdateFetcher { server.get($0) }, system: "14.5.0", country: "de")
+        var checker = UpdateChecker(fetch: UpdateFetcher { server.get($0) }, system: "14.5.0", country: "de")
+        let numbers = storeNumbers
+        checker.storeNumber = { numbers[$0] }       // never Spotlight in a test
+        return checker
     }
 
     private func feed(_ items: String) -> Result<Data, UpdateFetcher.Failure> {
@@ -400,7 +405,7 @@ final class AppUpdatesTests: XCTestCase {
         XCTAssertEqual(statuses.map(\.state), [.current, .available, .unknown])
         XCTAssertEqual(statuses[1].available, "2.1")
         XCTAssertEqual(statuses[1].download, "macappstore://apps.apple.com/app/id42")
-        XCTAssertEqual(statuses[2].reason, "not in the Mac App Store of “de”")
+        XCTAssertTrue(statuses[2].reason?.hasPrefix("not in the App Store of “de”") ?? false)
         XCTAssertEqual(statuses[1].verification, .store)
         XCTAssertFalse(statuses[1].verifiable, "the store verifies its own — LaunchKeeper does not replace store apps")
     }
@@ -442,6 +447,41 @@ final class AppUpdatesTests: XCTestCase {
         XCTAssertEqual(statuses[0].state, .current, "the iOS edition's 5.1 is not this Mac app's update")
         XCTAssertEqual(statuses[1].state, .available, "iOS 17 as a minimum says nothing about macOS 14")
         XCTAssertEqual(statuses[1].available, "7.72")
+    }
+
+    /// Seen on a real system (Kindle, AusweisApp, Prime Video): a Mac app the
+    /// store lists only once, under the mobile kind — one version for all devices.
+    func testAUniversalAppIsReadFromItsOnlyEntry() throws {
+        let kindle = try app("Kindle", id: "com.vendor.kindle", version: "7.72", receipt: true)
+        let video = try app("Video", id: "com.vendor.video", version: "10.160", receipt: true)
+        answers["https://itunes.apple.com/lookup?bundleId=com.vendor.kindle,com.vendor.video&country=de"] = .success(
+            try JSONSerialization.data(withJSONObject: ["results": [
+                ["bundleId": "com.vendor.kindle", "version": "7.72", "kind": "software", "minimumOsVersion": "17.0",
+                 "trackId": 302],
+                ["bundleId": "com.vendor.video", "version": "10.161.1", "kind": "software", "minimumOsVersion": "17.0",
+                 "trackId": 545],
+                ["bundleId": "com.vendor.odd", "version": "9.9", "trackId": 7]]]))
+        storeNumbers = ["/Applications/Kindle.app": 302, "/Applications/Video.app": 545]
+        let statuses = checker().check(facts([kindle, video]))
+        XCTAssertEqual(statuses.map(\.state), [.current, .available], "and its iOS minimum is not held against macOS 14")
+        XCTAssertEqual(statuses[1].available, "10.161.1")
+        XCTAssertEqual(statuses[1].download, "macappstore://apps.apple.com/app/id545")
+    }
+
+    /// Review: the Mac app left the store, a separate iPhone app keeps the
+    /// identifier. Only the store's number tells the two apart.
+    func testAnEntryForOtherDevicesIsNotThisMacAppsUpdate() throws {
+        let left = try app("Left", id: "com.vendor.left", version: "3.2", receipt: true)
+        answers["https://itunes.apple.com/lookup?bundleId=com.vendor.left&country=de"] = .success(
+            try JSONSerialization.data(withJSONObject: ["results": [
+                ["bundleId": "com.vendor.left", "version": "5.1", "kind": "software", "trackId": 999]]]))
+        storeNumbers = ["/Applications/Left.app": 111]      // installed from another entry
+        var status = checker().check(facts([left]))[0]
+        XCTAssertEqual(status.state, .unknown)
+        XCTAssertEqual(status.reason, "the store lists this identifier only for other devices — not compared")
+        storeNumbers = [:]                                  // Spotlight knows nothing: not guessed
+        status = checker().check(facts([left]))[0]
+        XCTAssertEqual(status.state, .unknown)
     }
 
     /// Second review: one failed question must not cost the others' answers.
@@ -512,6 +552,36 @@ final class AppUpdatesTests: XCTestCase {
         // Homebrew's own scheme, `brew upgrade` would act — unless the app updates itself.
         XCTAssertEqual(statuses.map(\.state), [.current, .available, .current])
         XCTAssertEqual(statuses[1].available, "2024.12,902")
+    }
+
+    /// Seen on a real system: Steam states no shown version, only a build
+    /// ("6.1"). Homebrew's older record ("6.0") made "6.1 → 6.1" of it.
+    func testAnAppWithoutAShownVersionIsComparedByItsBuild() throws {
+        let path = "/Applications/Steam.app"
+        try FileManager.default.createDirectory(atPath: root + path + "/Contents", withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "com.vendor.steam",
+            "CFBundleName": "Steam", "CFBundleVersion": "6.1"], format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: root + path + "/Contents/Info.plist"))
+        let steam = try XCTUnwrap(AppIdentity.read(bundlePath: path, disk: disk))
+        try cask("steam", app: "Steam.app", version: "6.0")
+        answers["https://formulae.brew.sh/api/cask/steam.json"] = .success(try JSONSerialization.data(withJSONObject: [
+            "version": "6.1", "url": "https://vendor.example/s.dmg", "sha256": "ab"]))
+        XCTAssertEqual(checker().check(facts([steam]))[0].state, .current)
+        // A build of another form says nothing: "1201" is not newer than
+        // "0.6.0". Homebrew's record decides then.
+        let other = "/Applications/Brew.app"
+        try FileManager.default.createDirectory(atPath: root + other + "/Contents", withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "com.vendor.brew",
+            "CFBundleName": "Brew", "CFBundleVersion": "1201", "CFBundleShortVersionString": ""], format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: root + other + "/Contents/Info.plist"))
+        let brew = try XCTUnwrap(AppIdentity.read(bundlePath: other, disk: disk))
+        XCTAssertNil(brew.version, "an empty version is no version")
+        try cask("brew", app: "Brew.app", version: "0.5.0")
+        answers["https://formulae.brew.sh/api/cask/brew.json"] = .success(try JSONSerialization.data(withJSONObject: [
+            "version": "0.6.0", "url": "https://vendor.example/b.zip", "sha256": "ab"]))
+        let status = checker().check(facts([brew]))[0]
+        XCTAssertEqual(status.state, .available)
+        XCTAssertEqual(status.available, "0.6.0")
     }
 
     func testACaskWithoutChecksumOrWithLatestIsNotVerifiable() throws {

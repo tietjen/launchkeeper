@@ -62,7 +62,7 @@ public struct AppIdentity: Codable, Equatable, Hashable, Sendable {
         let name = (info["CFBundleDisplayName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             ?? (info["CFBundleName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fileName
         return AppIdentity(bundleIdentifier: id, name: name, path: path,
-                           version: info["CFBundleShortVersionString"] as? String)
+                           version: (info["CFBundleShortVersionString"] as? String).flatMap { $0.isEmpty ? nil : $0 })
     }
 }
 

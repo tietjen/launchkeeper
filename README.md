@@ -1,4 +1,4 @@
-# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.20.0)
+# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.20.1)
 
 > Formerly **btmctl** (releases up to v0.5.0 were published under that name). Same core, same
 > guarantees; data moved from `~/Library/Logs/btmctl` and `~/Library/Application Support/btmctl`
@@ -1156,7 +1156,10 @@ still offers the version it installed, the app is current whatever it
 calls itself (a cask's version scheme need not be the app's); a newer
 build of the same version counts, unless the cask says the app updates
 itself. An iPhone or iPad app on the Mac is read from the store's iOS
-entry, a Mac app from the Mac entry — one bundle identifier can have both. Beta
+entry, a Mac app from the Mac entry — one bundle identifier can have
+both; a Mac app the store lists only once (a universal app such as
+Kindle) is read from that entry. An app that states no shown version is
+compared by its build. Beta
 channels, entries for other systems and entries this macOS is too old or
 too new for are not offered; only like is compared with like (a build
 with a build, a shown version with a shown version). An app with none of the three is
