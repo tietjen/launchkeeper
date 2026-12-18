@@ -1,4 +1,4 @@
-# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.19.0)
+# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.20.0)
 
 > Formerly **btmctl** (releases up to v0.5.0 were published under that name). Same core, same
 > guarantees; data moved from `~/Library/Logs/btmctl` and `~/Library/Application Support/btmctl`
@@ -1125,6 +1125,79 @@ installs one on its own) — e.g. `~/Library/LaunchAgents/local.launchkeeper.wat
 
 then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.launchkeeper.watch.plist`.
 It will, of course, show up in its own inventory.
+
+## Updates (V0.20)
+
+`launchkeeper updates` says which installed apps have a newer version —
+and whether that update could be verified before it replaces the app.
+Read-only: nothing is downloaded, nothing is replaced.
+
+```bash
+launchkeeper updates              # what has an update, and what did not answer
+launchkeeper updates --all        # also what is current or has no known source
+launchkeeper updates --offline    # ask nobody: the source and the host per app
+launchkeeper updates com.googlecode.iterm2
+launchkeeper updates --json
+```
+
+Each app is asked at the source its own bundle points to:
+
+| Source | Found by (local) | Asked | Update goes through |
+|---|---|---|---|
+| Sparkle | `SUFeedURL` in the app's `Info.plist` | the vendor's feed | the app's own updater |
+| Mac App Store | a store receipt in the bundle | Apple's public lookup, all store apps in one question | the App Store |
+| Homebrew | the cask's install receipt and the link Homebrew leaves in the Caskroom | `formulae.brew.sh/api/cask/<name>.json` | `brew upgrade --cask <name>` |
+
+A store receipt wins over a feed, a feed over a cask. The installed app is
+the truth: an app that updates itself is ahead of Homebrew's record, and
+is then current. A cask is matched to an app by the app's place on disk,
+not by a name; what two casks claim belongs to neither. When Homebrew
+still offers the version it installed, the app is current whatever it
+calls itself (a cask's version scheme need not be the app's); a newer
+build of the same version counts, unless the cask says the app updates
+itself. An iPhone or iPad app on the Mac is read from the store's iOS
+entry, a Mac app from the Mac entry — one bundle identifier can have both. Beta
+channels, entries for other systems and entries this macOS is too old or
+too new for are not offered; only like is compared with like (a build
+with a build, a shown version with a shown version). An app with none of the three is
+listed under `--all` as "no update source found" (apps with their own
+updater, such as most Electron apps).
+
+**The pre-check.** For every update:
+
+```text
+UPDATE  iTerm2  3.7.9 → 3.7.10  [sparkle]
+        com.googlecode.iterm2  /Applications/iTerm.app
+        update with: the app's own updater (Sparkle)
+        pre-check: passed — an update could be verified before it replaces the app
+```
+
+"Passed" means: the feed and the download are served over HTTPS, the
+installed app carries an update key (`SUPublicEDKey`, 32 bytes — a
+placeholder is no key), and the feed's entry carries a signature for the
+full download (64 bytes; a delta's signature does not count) — for a
+cask: HTTPS and a checksum. Otherwise the line names what stands in the way ("NOT
+verifiable — the installed app has no update key"). The pre-check looks
+at what the sources state; it downloads nothing and so verifies no
+signature yet. In `--json` the verdict is the field `verification`:
+`passed`, `failed` (with `concerns`), `store` (the App Store verifies its
+own) or `not-assessed` (no update offered, or nothing asked).
+
+**What asking reveals.** Each vendor's server learns that its app is
+installed here — what the app's own updater tells it, too. Apple learns
+the bundle identifiers of the store apps and the store country (the
+region of the system's locale), Homebrew the cask names. The requests
+carry nothing else: no cookies, no cache, a neutral client name
+(`launchkeeper/<version>`) and language (`Accept-Language: en`), HTTPS
+only (also after a redirect; a feed over plain HTTP is not asked at all),
+stopped when an answer exceeds 16 MiB or 30 seconds. An app chooses its
+feed address itself, so a feed that points at this Mac or the local
+network (`localhost`, a bare address, `.local`, `.lan` …) is not asked,
+and a redirect there is not followed. (A public name that resolves to a
+private address is not caught.)
+Everything a source answers is shown as one bounded line without control
+characters. `--offline`
+shows beforehand who would be asked. Nothing runs on its own.
 
 ## Offline analysis: `--root` (V0.9.1)
 

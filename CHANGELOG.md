@@ -5,6 +5,42 @@ All notable changes to this project are documented here. The format follows
 semantic versioning once 1.0 is reached. Releases up to 0.4.5 were published
 under the former name **btmctl**.
 
+## [0.20.0] — 2026-12-18
+
+### Added
+- **`launchkeeper updates` — which installed apps have a newer version.**
+  Read-only. Each app is asked at the source its own bundle points to:
+  its Sparkle feed (`SUFeedURL`), the Mac App Store (a store receipt; all
+  store apps in one question to Apple's public lookup), or the Homebrew
+  cask that installed it (found in the Caskroom, asked at
+  formulae.brew.sh). The app on disk is the truth: an app that updated
+  itself is current even when Homebrew's record is older.
+- **The pre-check.** For every update the output says whether it could be
+  verified before it replaces the app: feed and download over HTTPS, an
+  update key (`SUPublicEDKey`) in the installed app, a signature at the
+  feed's entry; for a cask, a checksum. What does not pass is still
+  listed, with what stands in the way. Nothing is downloaded or replaced.
+- `--offline` asks nobody and lists each app's source and the host a check
+  would ask — what a check reveals, and to whom. `--all` also lists what
+  is current or has no known source. `--json` for all of it.
+- Kit: `UpdateChecker`, `AppUpdateFacts`, `AppUpdateStatus`,
+  `UpdateConcern`, `UpdateFetcher`, `Appcast`, `HomebrewCasks`,
+  `VersionOrder`, `UpdateRenderer`.
+
+### Safety
+- HTTPS only, also after a redirect; a feed over plain HTTP is not asked
+  at all, and neither is one that points at this Mac or the local
+  network. No cookies, no cache, no stored credentials, a neutral client
+  name and language; an answer is stopped while it comes in when it
+  exceeds 16 MiB (counted after decompression) or 30 seconds.
+- Every answer is foreign text: the feed parser resolves no external
+  entities, only HTTPS links are passed on, a bundle identifier or cask
+  name that is not a plain name is never put into a request, and what a
+  source answers is printed as one bounded line without control
+  characters.
+- The pre-check does not take a placeholder for a key, a delta's
+  signature for the download's, or a cask's name for the app's place.
+
 ## [0.19.0] — 2026-12-18
 
 ### Added

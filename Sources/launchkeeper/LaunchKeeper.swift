@@ -851,6 +851,56 @@ struct AppsCommand: ParsableCommand {
     }
 }
 
+// MARK: - V0.20 updates
+
+struct UpdatesCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "updates",
+        abstract: """
+        Which installed apps have a newer version (V0.20). Read-only.
+
+        Each app is asked at the source its own bundle points to: its
+        Sparkle feed, the Mac App Store (a store receipt), or the Homebrew
+        cask that installed it. Nothing is downloaded or replaced. For every
+        update the pre-check says whether it could be verified before it
+        replaces the app: feed and download over HTTPS, an update key in the
+        installed app, a signature at the feed's entry.
+
+        Asking tells each vendor's server that its app is installed here —
+        what the app's own updater tells it, too. `--offline` asks nobody
+        and lists the source and the host each app would be asked at.
+        """)
+
+    @Argument(help: "bundle identifier, path of the .app, or its exact name; without it all installed apps")
+    var app: String?
+    @Flag(name: .customLong("offline"), help: "ask nobody: only the source and the host that would be asked")
+    var offline = false
+    @Flag(name: .customLong("all"), help: "also list apps that are current or have no known source")
+    var all = false
+    @Flag(name: .customLong("json"), help: "machine-readable output")
+    var json = false
+
+    mutating func run() throws {
+        var installed = InstalledApps.list()
+        if let query = app {
+            let looksLikePath = query.contains("/") || query.hasSuffix(".app")
+            let absolute = looksLikePath
+                ? URL(fileURLWithPath: (query as NSString).expandingTildeInPath).standardizedFileURL.path : query
+            installed = InstalledApps.find(absolute, in: installed)
+            guard !installed.isEmpty else { throw ValidationError("no installed app matches “\(query)” — see `launchkeeper apps`") }
+        }
+        let facts = UpdateChecker.facts(for: installed)
+        let checker = UpdateChecker(fetch: .live(client: "launchkeeper/" + LaunchKeeper.configuration.version))
+        let statuses = offline ? checker.plan(facts) : checker.check(facts)
+        if json {
+            print(try JSONRenderer.encode(statuses))
+        } else {
+            print(UpdateRenderer.render(statuses, all: all || app != nil))
+            if !offline { print("Nothing was downloaded or changed.") }
+        }
+    }
+}
+
 // MARK: - V0.18 the kept ledger
 
 struct LedgerCommand: ParsableCommand {
@@ -1856,14 +1906,14 @@ struct LaunchKeeper: ParsableCommand {
         match a package's bill of materials into a quarantine — restorable;
         `quarantine purge` is the one real deletion.
         """,
-        version: "0.19.0",
+        version: "0.20.0",
         subcommands: [ListCommand.self, InspectCommand.self, DoctorCommand.self, ReceiptsCommand.self,
                       SnapshotCommand.self, DiffCommand.self,
                       BackgroundCommand.self,
                       DisableCommand.self, EnableCommand.self,
                       BackupCommand.self, RestoreCommand.self,
                       RemoveCommand.self, ResetBtmCommand.self,
-                      UninstallCommand.self, LeftoversCommand.self, AppsCommand.self, LedgerCommand.self, QuarantineCommand.self,
+                      UninstallCommand.self, LeftoversCommand.self, AppsCommand.self, UpdatesCommand.self, LedgerCommand.self, QuarantineCommand.self,
                       HistoryCommand.self,
                       WatchCommand.self],
         defaultSubcommand: ListCommand.self

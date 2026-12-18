@@ -70,13 +70,18 @@ struct StateFiles: Sendable {
     /// Reads and decodes one file: a regular file of at most `limit` bytes,
     /// never through a link, never waiting for a pipe.
     static func decode<T: Decodable>(_ type: T.Type, at path: String, limit: Int) -> T? {
+        contents(atPath: path, limit: limit).flatMap { try? decoder.decode(type, from: $0) }
+    }
+
+    /// The bytes of one file: a regular file of at most `limit` bytes,
+    /// never through a link, never waiting for a pipe.
+    static func contents(atPath path: String, limit: Int) -> Data? {
         let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= limit,
-              let data = try? handle.readToEnd() else { return nil }
-        return try? decoder.decode(type, from: data)
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= limit else { return nil }
+        return try? handle.readToEnd()
     }
 
     /// Removes temporary files a writer left when it was stopped between
