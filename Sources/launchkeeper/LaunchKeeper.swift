@@ -372,6 +372,23 @@ struct DoctorCommand: ParsableCommand {
         }
     }
 
+    /// The ledger line of the report (V0.18).
+    private static func ledgerLine(_ store: LedgerStore) -> String {
+        guard let state = store.state() else { return "Ledger: not started (`launchkeeper ledger update`)" }
+        var line = "Ledger: \(state.summary.apps) apps, \(state.summary.entries) entries, last update "
+            + LedgerCommand.day(state.lastUpdate)
+        // A keeper counts while its process exists — its sign of life can
+        // be old after the Mac slept, and a status file can outlive a crash.
+        let keepers = LedgerStore.Keeper.allCases.compactMap { store.agentStatus(of: $0) }
+            .filter(\.processExists)
+        if let keeper = keepers.first {
+            line += " — kept up to date by process \(keeper.pid) (\(keeper.version))"
+        } else {
+            line += " — nothing keeps it up to date"
+        }
+        return line
+    }
+
     mutating func run() throws {
         let report = try runScan()
         let access = FullDiskAccess.status()
@@ -387,6 +404,7 @@ struct DoctorCommand: ParsableCommand {
             print("  . \(check)")
         }
         print("  \(access == .denied ? "!" : ".") \(Self.accessLine(access))")
+        print("  . \(Self.ledgerLine(LedgerStore()))")
         if report.warnings.isEmpty {
             print("  no warnings")
         } else {
@@ -834,6 +852,228 @@ struct AppsCommand: ParsableCommand {
             print("Without Full Disk Access the containers were not looked into: a container counts as user data, "
                   + "and one named by a UUID is not found.")
         }
+    }
+}
+
+// MARK: - V0.18 the kept ledger
+
+struct LedgerCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "ledger",
+        abstract: """
+        The kept ledger: what belonged to each app, and since when (V0.18).
+
+        `apps <id>` compares once. The ledger keeps the result: every
+        `ledger update` folds what the rules find now into one record per
+        app, so an entry carries the date it was first seen, and what a
+        deleted app left behind stays on record. Nothing outside
+        ~/Library/Application Support/launchkeeper/ledger is written.
+        """,
+        subcommands: [LedgerListCommand.self, LedgerShowCommand.self, LedgerUpdateCommand.self,
+                      LedgerWatchCommand.self],
+        defaultSubcommand: LedgerListCommand.self)
+
+    /// A date as the terminal shows it.
+    static func day(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+
+    /// JSON with dates as ISO 8601 — the ledger's output is mostly dates.
+    static func json(_ value: some Encodable) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return String(decoding: try encoder.encode(value), as: UTF8.self)
+    }
+
+    /// One line on what a run did.
+    static func line(_ summary: LedgerUpdateSummary) -> String {
+        if let skipped = summary.skipped { return "nothing done — \(skipped)" }
+        return "\(summary.apps) apps, \(summary.entries) entries on record; \(summary.newApps) new apps, "
+            + "\(summary.newEntries) new entries, \(summary.goneEntries) gone, \(summary.removedApps) removed apps "
+            + "with something left; \(summary.written) records written"
+            + (summary.failures.isEmpty ? "" : "\n  ! " + summary.failures.joined(separator: "\n  ! "))
+    }
+}
+
+struct LedgerListCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "list", abstract: "The apps on record, removed ones last (read-only).")
+
+    @Flag(name: .customLong("removed"), help: "only apps whose bundle is gone but that left something behind")
+    var removed = false
+    @Flag(name: .customLong("json"), help: "machine-readable output")
+    var json = false
+
+    mutating func run() throws {
+        let store = LedgerStore()
+        let contents = store.contents()
+        if let failure = contents.failure { throw ValidationError(failure) }
+        let records = contents.records.filter { !removed || $0.removedSince != nil }
+        if json {
+            struct Report: Codable {
+                var state: LedgerState?
+                var agent: LedgerAgentStatus?
+                var terminal: LedgerAgentStatus?
+                var unreadable: Int
+                var records: [AppLedgerRecord]
+            }
+            print(try LedgerCommand.json(Report(state: store.state(), agent: store.agentStatus(of: .service),
+                                                 terminal: store.agentStatus(of: .terminal),
+                                                 unreadable: contents.unreadable, records: records)))
+            return
+        }
+        guard let state = store.state() else {
+            print("No ledger yet — `launchkeeper ledger update` records the starting stock.")
+            return
+        }
+        for record in records {
+            let later = record.existing.filter { !$0.initial }.count
+            let status = record.removedSince.map { "  REMOVED \(LedgerCommand.day($0))" } ?? ""
+            print("\(record.app.name)  \(record.app.bundleIdentifier)  \(record.existing.count) entries"
+                  + (later > 0 ? ", \(later) since first seen" : "") + status)
+        }
+        print("\n\(records.count) apps on record since \(LedgerCommand.day(state.started)), "
+              + "last update \(LedgerCommand.day(state.lastUpdate)).")
+        if contents.unreadable > 0 { print("\(contents.unreadable) files in the ledger are no record and were skipped.") }
+    }
+}
+
+struct LedgerShowCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "show", abstract: "One app's record: every entry with its rule and its dates (read-only).")
+
+    @Argument(help: "bundle identifier, path of the .app, or its exact name — removed apps included")
+    var app: String
+    @Flag(name: .customLong("json"), help: "machine-readable output")
+    var json = false
+
+    mutating func run() throws {
+        let contents = LedgerStore().contents()
+        // "Cannot read the ledger" must not come out as "no such app".
+        if let failure = contents.failure { throw ValidationError(failure) }
+        let records = contents.records
+        let matches = InstalledApps.find(app, in: records.map(\.app))
+        let found = records.filter { matches.contains($0.app) }
+        guard let record = found.first else {
+            throw ValidationError("no app on record matches '\(app)' — see `launchkeeper ledger`")
+        }
+        guard found.count == 1 else {
+            throw ValidationError("ambiguous '\(app)' — \(found.count) apps:\n  "
+                                  + found.map(\.app.path).joined(separator: "\n  ") + "\nname one by its path")
+        }
+        if json {
+            // With what a program would otherwise have to work out itself:
+            // the effective confidence and whether the entry would be ticked.
+            struct Row: Codable {
+                var path: String; var kind: String; var rule: String; var detail: String
+                var confidence: String; var preselected: Bool; var exists: Bool
+                var userData: Bool; var needsRoot: Bool; var caveat: String?
+                var initial: Bool; var firstSeen: Date?; var goneSince: Date?; var unconfirmedSince: Date?
+            }
+            struct Report: Codable {
+                var app: AppIdentity; var firstSeen: Date; var sawInstall: Bool; var removedSince: Date?
+                var entries: [Row]
+            }
+            print(try LedgerCommand.json(Report(
+                app: record.app, firstSeen: record.firstSeen, sawInstall: record.sawInstall,
+                removedSince: record.removedSince,
+                entries: record.entries.map {
+                    Row(path: $0.entry.path, kind: $0.entry.kind, rule: $0.entry.rule.rawValue, detail: $0.entry.detail,
+                        confidence: $0.entry.confidence.rawValue, preselected: $0.preselected, exists: $0.exists,
+                        userData: $0.entry.userData, needsRoot: $0.entry.needsRoot, caveat: $0.entry.caveat,
+                        initial: $0.initial, firstSeen: $0.entry.firstSeen, goneSince: $0.goneSince,
+                        unconfirmedSince: $0.unconfirmedSince)
+                })))
+            return
+        }
+        print("\(record.app.name) \(record.app.version ?? "")  \(record.app.bundleIdentifier)  \(record.app.path)")
+        print("on record since \(LedgerCommand.day(record.firstSeen))"
+              + (record.sawInstall ? " (the app was new then)" : " (it was already installed)")
+              + (record.removedSince.map { " — REMOVED \(LedgerCommand.day($0))" } ?? ""))
+        for confidence in LedgerConfidence.allCases {
+            let group = record.entries.filter { $0.entry.confidence == confidence }
+            guard !group.isEmpty else { continue }
+            print("\n\(confidence.rawValue) (\(group.count))")
+            for item in group {
+                let entry = item.entry
+                let marks = (entry.userData ? " [user data]" : "") + (entry.needsRoot ? " [root]" : "")
+                    + (item.goneSince.map { " [gone \(LedgerCommand.day($0))]" } ?? "")
+                    + (item.unconfirmedSince.map { " [no rule confirms it since \(LedgerCommand.day($0))]" } ?? "")
+                print("  \(entry.path)\(marks)")
+                let since = item.initial ? "there when the app came on record" : "first seen \(entry.firstSeen.map(LedgerCommand.day) ?? "?")"
+                print("      \(entry.kind) — \(entry.detail) — \(since)")
+                if let caveat = entry.caveat { print("      but: \(caveat)") }
+            }
+        }
+        print("\n\(record.existing.count) entries exist, \(record.entries.filter(\.preselected).count) certain, "
+              + "confirmed and free of user data. Nothing was changed.")
+    }
+}
+
+struct LedgerUpdateCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "update",
+        abstract: """
+        Bring the ledger up to date with what is on disk.
+
+        Reads the application and library folders, writes only the ledger's
+        own files. The first run records the starting stock.
+        """)
+
+    @Option(name: .customLong("exclude"), help: "a further folder that is never listed (absolute, or relative to the home); repeatable")
+    var exclude: [String] = []
+    @Flag(name: .customLong("json"), help: "machine-readable output")
+    var json = false
+
+    mutating func run() throws {
+        guard geteuid() != 0 else { throw ValidationError("run `ledger update` as yourself, not with sudo — the ledger is per user") }
+        let summary = LedgerUpdater.live(custom: exclude).update()
+        if json {
+            print(try JSONRenderer.encode(summary))
+        } else {
+            print(LedgerCommand.line(summary))
+        }
+        // A run that wrote only part of what it found is no success either.
+        if summary.skipped != nil || !summary.failures.isEmpty { throw ExitCode(1) }
+    }
+}
+
+struct LedgerWatchCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "watch",
+        abstract: """
+        Keep the ledger up to date until Ctrl-C.
+
+        One update at the start, one whenever a name appears or disappears
+        in a folder the rules read, one every six hours. Installs nothing:
+        the LaunchKeeper app can run the same as a service from login on.
+        """)
+
+    mutating func run() throws {
+        guard geteuid() != 0 else { throw ValidationError("run `ledger watch` as yourself, not with sudo — the ledger is per user") }
+        // A status file of its own: the app's service writes another one,
+        // and neither is taken for the other.
+        let agent = LedgerAgent(version: LaunchKeeper.configuration.version, keeper: .terminal, log: { line in
+            print("\(LedgerCommand.day(Date()))  \(line)")
+            fflush(stdout)
+        })
+        // Ctrl-C and SIGTERM: take the status away, then leave.
+        var sources: [DispatchSourceSignal] = []
+        for number in [SIGINT, SIGTERM] {
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler {
+                agent.retireStatus()
+                Foundation.exit(0)
+            }
+            source.resume()
+            sources.append(source)
+        }
+        agent.start()
+        withExtendedLifetime(sources) { dispatchMain() }
     }
 }
 
@@ -1609,7 +1849,7 @@ struct LaunchKeeper: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "launchkeeper",
         abstract: """
-        Background-service inventory + app correlation + gated remediation + cleanup + watch (V0.17.2).
+        Background-service inventory + app correlation + gated remediation + cleanup + watch (V0.18.0).
 
         Dry-run is the default: disable/enable/remove/restore only show a plan
         unless --apply is given. `remove` deletes only an orphaned launch
@@ -1620,14 +1860,14 @@ struct LaunchKeeper: ParsableCommand {
         match a package's bill of materials into a quarantine — restorable;
         `quarantine purge` is the one real deletion.
         """,
-        version: "0.17.2",
+        version: "0.18.0",
         subcommands: [ListCommand.self, InspectCommand.self, DoctorCommand.self, ReceiptsCommand.self,
                       SnapshotCommand.self, DiffCommand.self,
                       BackgroundCommand.self,
                       DisableCommand.self, EnableCommand.self,
                       BackupCommand.self, RestoreCommand.self,
                       RemoveCommand.self, ResetBtmCommand.self,
-                      UninstallCommand.self, LeftoversCommand.self, AppsCommand.self, QuarantineCommand.self,
+                      UninstallCommand.self, LeftoversCommand.self, AppsCommand.self, LedgerCommand.self, QuarantineCommand.self,
                       HistoryCommand.self,
                       WatchCommand.self],
         defaultSubcommand: ListCommand.self

@@ -39,6 +39,10 @@ public enum LaunchKeeperPaths {
     public static func history(home: String) -> String {
         home + "/Library/Application Support/\(productName)/history"
     }
+    /// V0.18: the kept ledger — what belonged to an app, and since when.
+    public static func ledger(home: String) -> String {
+        home + "/Library/Application Support/\(productName)/ledger"
+    }
     /// V0.12: launchkeeper's root-owned tree for everything that needs
     /// administrator rights. Root never keeps its bookkeeping in a user's
     /// home: every directory there can be renamed or symlinked by any

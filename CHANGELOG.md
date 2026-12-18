@@ -5,6 +5,64 @@ All notable changes to this project are documented here. The format follows
 semantic versioning once 1.0 is reached. Releases up to 0.4.5 were published
 under the former name **btmctl**.
 
+## [0.18.0] — 2026-12-18
+
+### Added
+- **The kept ledger (`launchkeeper ledger`).** `apps <id>` compares once;
+  the ledger keeps the result. `ledger update` folds what the rules find
+  now into one record per app
+  (`~/Library/Application Support/launchkeeper/ledger/apps/`): every entry
+  carries the date it was first seen and whether it was there from the
+  start, an entry that disappears is dated and dropped after 30 days, and
+  an app whose bundle is gone stays on record for as long as something of
+  it is left. `ledger` lists the apps on record (`--removed`: only the
+  deleted ones that left something), `ledger show <app>` one record;
+  both with `--json`. The first run records the starting stock; an app that
+  turns up between two runs less than 36 hours apart — and that the ledger
+  has never met, at this path or another — is marked as new (`sawInstall`).
+  An app that moved takes its record along.
+- **`ledger watch`** keeps the ledger up to date until Ctrl-C: one update at
+  the start, one whenever a name appears or disappears in a folder the
+  rules read, one every six hours. It watches the folders themselves
+  (kqueue), not everything below them, and compares the names before it
+  runs anything — a saved preferences file causes no update. It installs no
+  service; the LaunchKeeper app runs the same code as a per-user service.
+  Each of the two writes a status file of its own (`watch.json`,
+  `agent.json`) and removes it when it ends.
+- `doctor` reports the ledger: apps, entries, last update, and whether a
+  process keeps it up to date (the process must exist; the age of its last
+  sign of life does not count).
+- `ledger update` exits with 1 when a record could not be written, not
+  only when the run did nothing.
+- `ledger show --json` names for every entry the effective `confidence`,
+  `preselected` and `exists`; dates are ISO 8601.
+- Kit: `LedgerStore`, `AppLedgerRecord`, `LedgerMerge`, `LedgerUpdater`,
+  `LedgerAgent`, `FolderWatch`, `LedgerWatchFolders`.
+
+### Safety
+- The ledger is written only as the user, never as root; its directory
+  must be a real directory of that user (0700), files are 0600 and are
+  replaced by renaming a finished file, never written through a link.
+- A record's file name never takes the bundle identifier as it is — it
+  comes from an `Info.plist` anyone can write.
+- An app counts as removed only when its bundle is clearly gone ("no such
+  file"), not when a folder cannot be read; an entry that still exists but
+  that no rule confirms any more is kept and marked, never preselected —
+  it carries a caveat, so it is not certain wherever it is read.
+- What a removed app left is doubted as soon as it disappears and comes
+  back, or an installed app is tied to it; when another app takes an app's
+  path, the old record no longer holds the bundle.
+- A run without Full Disk Access does not take entries off that only a
+  container's metadata proves; such a container then counts as holding
+  your data (not preselected), and one that was gone and came back is
+  doubted.
+- An app that moved keeps its old record until the new one is on disk.
+- A keeper writes its status before its first update, and removes only a
+  status file that is its own.
+- A record or a ledger written by a newer version is not overwritten; an
+  unreadable ledger is not taken for an empty one; a record is on disk
+  (`fsync`) before it replaces the old one.
+
 ## [0.17.2] — 2026-12-17
 
 ### Fixed

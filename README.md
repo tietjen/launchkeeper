@@ -1,4 +1,4 @@
-# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.17.2)
+# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.18.0)
 
 > Formerly **btmctl** (releases up to v0.5.0 were published under that name). Same core, same
 > guarantees; data moved from `~/Library/Logs/btmctl` and `~/Library/Application Support/btmctl`
@@ -677,7 +677,7 @@ There are two quarantines and two sets of snapshots, by who wrote them:
 
 | tree | written by | holds |
 |---|---|---|
-| `~/Library/Application Support/launchkeeper/` | the CLI, as you (moves that need root go through `sudo`) | `quarantine/`, `backups/`, `config-snapshots/`, `btm-snapshots/`, `inventory/`, `history/` (V0.15), `quarantine-settings.json` (V0.16) |
+| `~/Library/Application Support/launchkeeper/` | the CLI, as you (moves that need root go through `sudo`) | `quarantine/`, `backups/`, `config-snapshots/`, `btm-snapshots/`, `inventory/`, `history/` (V0.15), `quarantine-settings.json` (V0.16), `ledger/` (V0.18) |
 | `/Library/Application Support/launchkeeper/` | only the LaunchKeeper app's privileged helper (root) | `quarantine/`, `backups/`, `config-snapshots/` |
 
 Root never keeps its bookkeeping in a user's home: any process of that user
@@ -788,6 +788,47 @@ anything.
 Entries that point at a bundle outside the application folders, or at one
 that is gone, get a group per bundle; what no rule reaches is listed under
 "No app" instead of being guessed at.
+
+
+### The kept ledger (V0.18)
+
+```
+launchkeeper ledger update             # record what the rules find now
+launchkeeper ledger                    # the apps on record; --removed: deleted ones that left something
+launchkeeper ledger show com.vendor.app [--json]
+launchkeeper ledger watch              # keep it up to date until Ctrl-C
+```
+
+`apps <id>` compares once. The ledger keeps the result, one record per app
+in `~/Library/Application Support/launchkeeper/ledger/apps/`, and adds what
+a single comparison cannot know:
+
+- **since when** — every entry carries the date it was first seen, or the
+  mark "there when the app came on record";
+- **what is gone** — an entry that disappears is dated and stays on record
+  for 30 days;
+- **what a deleted app left** — when the bundle is gone, the record stays
+  for as long as one of its entries exists.
+
+The rules are the ones above; the ledger never guesses who wrote a file.
+An entry that still exists but that no rule confirms any more (another app
+took the identifier, the app that left it is gone and an installed one is
+tied to it now, it had disappeared and came back without the app) is kept
+and marked — it carries a caveat and never counts as certain. A run
+without Full Disk Access cannot look into containers and therefore leaves
+alone what only a container's metadata ties to an app. When another app
+takes an app's place (same path, another bundle identifier), the old app
+counts as removed; an app that only moved takes its record along. A ledger
+written by a newer version of launchkeeper, or one that cannot be read, is
+left alone as a whole.
+
+`ledger watch` runs an update at the start, whenever a **name** appears or
+disappears in one of the folders the rules read, and every six hours. It
+watches those folders themselves, not what lies below them, and compares
+the names first: saving a preferences file causes no update. It installs no
+service — the LaunchKeeper app can run the same as a service from login on.
+Only the ledger's own directory is written, as you (0700/0600), never as
+root.
 
 ### Size and age of the quarantine (V0.16)
 
