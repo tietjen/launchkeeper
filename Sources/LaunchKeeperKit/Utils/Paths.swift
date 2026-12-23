@@ -31,6 +31,10 @@ public enum LaunchKeeperPaths {
     public static func quarantine(home: String) -> String {
         home + "/Library/Application Support/\(productName)/quarantine"
     }
+    /// V0.21: where a downloaded update is verified before it replaces an app.
+    public static func updateStaging(home: String) -> String {
+        home + "/Library/Application Support/\(productName)/updates"
+    }
     /// V0.16: after how many days a quarantine entry is suggested for deletion.
     public static func quarantineSettings(home: String) -> String {
         home + "/Library/Application Support/\(productName)/quarantine-settings.json"

@@ -901,6 +901,71 @@ struct UpdatesCommand: ParsableCommand {
     }
 }
 
+struct UpdateCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "update",
+        abstract: """
+        Replace one app with its newer version — verified first (V0.21).
+
+        Without a flag the run only plans: local checks and the answer of
+        the app's source, nothing downloaded. `--verify` also downloads and
+        runs every check, and discards the download. `--apply` replaces the
+        app.
+
+        An app with a Sparkle feed is replaced only when the download
+        carries the signature of the key in the INSTALLED app, is the same
+        app from the same maker in a newer version, and Gatekeeper accepts
+        it as notarized. The old version goes into the quarantine;
+        `--undo <entry>` brings it back. A Homebrew cask is upgraded by
+        `brew upgrade --cask` — the cask's own steps run, no password is
+        asked for or passed on (where sudo needs none, a cask's step can
+        still run as administrator), and Homebrew keeps no old version. App Store apps are
+        left to the App Store.
+
+        Never touched: apps that are running, apps you do not own,
+        installer packages.
+        """)
+
+    @Argument(help: "bundle identifier, path of the .app, or its exact name")
+    var app: String?
+    @Flag(name: .customLong("verify"), help: "download and verify, then discard — the app is not touched")
+    var verify = false
+    @Flag(name: .customLong("apply"), help: "replace the app (with --undo: bring the old version back)")
+    var apply = false
+    @Option(name: .customLong("undo"), help: "the quarantine entry of an update: bring the replaced version back")
+    var undo: String?
+    @Flag(name: .customLong("json"), help: "machine-readable output")
+    var json = false
+
+    mutating func run() throws {
+        let installer = AppUpdateInstaller.live(client: "launchkeeper/" + LaunchKeeper.configuration.version, tool: "cli")
+        let result: UpdateInstallResult
+        if let undo {
+            guard app == nil, !verify else { throw ValidationError("--undo takes the quarantine entry only (and --apply)") }
+            guard QuarantineStore.isValidName(undo) else { throw ValidationError("not a quarantine entry's name") }
+            result = installer.undo(name: undo, apply: apply)
+        } else {
+            guard let query = app else { throw ValidationError("name the app to update — see `launchkeeper updates`") }
+            guard !(verify && apply) else { throw ValidationError("--verify or --apply, not both") }
+            let looksLikePath = query.contains("/") || query.hasSuffix(".app")
+            let absolute = looksLikePath
+                ? URL(fileURLWithPath: (query as NSString).expandingTildeInPath).standardizedFileURL.path : query
+            let found = InstalledApps.find(absolute, in: InstalledApps.list())
+            guard found.count == 1 else {
+                throw ValidationError(found.isEmpty ? "no installed app matches “\(query)” — see `launchkeeper apps`"
+                                                    : "“\(query)” matches \(found.count) apps — name one by its path")
+            }
+            result = installer.install(UpdateChecker.facts(for: found)[0], mode: apply ? .apply : verify ? .verify : .plan)
+        }
+        print(json ? try JSONRenderer.encode(result) : UpdateInstallRenderer.render(result))
+        switch result.outcome {
+        case .refused: throw ExitCode(2)
+        case .failed: throw ExitCode(1)
+        default: break
+        }
+    }
+}
+
 // MARK: - V0.18 the kept ledger
 
 struct LedgerCommand: ParsableCommand {
@@ -1914,7 +1979,7 @@ struct LaunchKeeper: ParsableCommand {
                       DisableCommand.self, EnableCommand.self,
                       BackupCommand.self, RestoreCommand.self,
                       RemoveCommand.self, ResetBtmCommand.self,
-                      UninstallCommand.self, LeftoversCommand.self, AppsCommand.self, UpdatesCommand.self, LedgerCommand.self, QuarantineCommand.self,
+                      UninstallCommand.self, LeftoversCommand.self, AppsCommand.self, UpdatesCommand.self, UpdateCommand.self, LedgerCommand.self, QuarantineCommand.self,
                       HistoryCommand.self,
                       WatchCommand.self],
         defaultSubcommand: ListCommand.self

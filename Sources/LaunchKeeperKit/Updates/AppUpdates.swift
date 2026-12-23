@@ -296,6 +296,8 @@ public struct AppcastItem: Equatable, Sendable {
     public var url: String?
     /// `sparkle:edSignature` of the download.
     public var signature: String?
+    /// The download's size in bytes as the feed states it (`length`).
+    public var length: Int64?
     /// `sparkle:minimumSystemVersion`.
     public var minimumSystem: String?
     /// `sparkle:maximumSystemVersion`.
@@ -367,6 +369,7 @@ public enum Appcast {
                 // says (its signature, its version) is about the patch.
                 current?.url = attributes["url"]
                 current?.signature = attributes["sparkle:edSignature"]
+                current?.length = attributes["length"].flatMap { Int64($0) }.flatMap { $0 > 0 ? $0 : nil }
                 current?.os = attributes["sparkle:os"]
                 if let version = attributes["sparkle:version"] { current?.version = version }
                 if let short = attributes["sparkle:shortVersionString"] { current?.shortVersion = short }
@@ -807,6 +810,20 @@ public struct UpdateChecker: Sendable {
         return results.values
     }
 
+    /// Asks one app's own feed and also returns the entry that is offered —
+    /// what the installer downloads and verifies (V0.21).
+    /// - Returns: The judged status, and the feed's entry when there is an update.
+    func sparkleOffer(_ fact: AppUpdateFacts) -> (status: AppUpdateStatus, item: AppcastItem?) {
+        var item: AppcastItem?
+        var judged = sparkleStatus(fact) { item = $0 }
+        judged.available = Self.clean(judged.available)
+        judged.availableBuild = Self.clean(judged.availableBuild)
+        judged.published = Self.clean(judged.published)
+        judged.reason = Self.clean(judged.reason, limit: 160)
+        judged.judge()
+        return (judged, judged.state == .available ? item : nil)
+    }
+
     /// The answers as they come in, each at its app's place.
     private final class Collected: @unchecked Sendable {
         private let lock = NSLock()
@@ -819,7 +836,9 @@ public struct UpdateChecker: Sendable {
     // MARK: - Sparkle
 
     /// Asks an app's own feed. (Private: only `check` returns a judged status.)
-    private func sparkleStatus(_ fact: AppUpdateFacts) -> AppUpdateStatus {
+    /// - Parameter picked: Handed the feed's entry the status was read from
+    ///   (the installer needs its signature, which a status does not carry).
+    private func sparkleStatus(_ fact: AppUpdateFacts, picked: ((AppcastItem) -> Void)? = nil) -> AppUpdateStatus {
         var status = AppUpdateStatus(facts: fact, state: .unknown)
         guard let raw = fact.feed, let url = URL(string: raw.trimmingCharacters(in: .whitespaces)),
               let host = url.host else {
@@ -864,6 +883,7 @@ public struct UpdateChecker: Sendable {
             status.state = .current
             return status
         }
+        picked?(item)
         status.state = .available
         status.available = item.shortVersion ?? item.version
         status.availableBuild = item.version
