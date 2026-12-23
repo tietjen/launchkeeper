@@ -56,8 +56,12 @@ echo "==> Preflight"
 if [[ -n "$(git status --porcelain)" ]]; then
     echo "working tree is not clean — commit or stash first" >&2; exit 1
 fi
-grep -q "version: \"$VERSION\"" Sources/launchkeeper/LaunchKeeper.swift \
-    || { echo "LaunchKeeper.swift does not declare version \"$VERSION\"" >&2; exit 1; }
+# The command line takes its number from the kit (QuarantineStore.toolVersion)
+# since 0.20.1 — the check follows it there.
+grep -q "static let toolVersion = \"$VERSION\"" Sources/LaunchKeeperKit/Cleanup/Quarantine.swift \
+    || { echo "Quarantine.swift toolVersion is not \"$VERSION\"" >&2; exit 1; }
+grep -q "version: QuarantineStore.toolVersion" Sources/launchkeeper/LaunchKeeper.swift \
+    || { echo "LaunchKeeper.swift does not take its version from the kit" >&2; exit 1; }
 grep -q "toolVersion: String = \"$VERSION\"" Sources/LaunchKeeperKit/Remediation/BackupService.swift \
     || { echo "BackupService.swift toolVersion is not \"$VERSION\"" >&2; exit 1; }
 

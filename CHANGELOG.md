@@ -5,6 +5,18 @@ All notable changes to this project are documented here. The format follows
 semantic versioning once 1.0 is reached. Releases up to 0.4.5 were published
 under the former name **btmctl**.
 
+## [0.20.2] — 2026-12-23
+
+The release of 0.20.1. Its tag exists, but no release was built from it:
+the release script still looked for the version as a literal in
+`LaunchKeeper.swift`, which 0.20.1 had replaced by the kit's one constant.
+No change to the tool itself beyond the number.
+
+### Fixed
+- `scripts/release.sh` checks the version where it now lives
+  (`QuarantineStore.toolVersion`) and that the command line takes it from
+  there.
+
 ## [0.20.1] — 2026-12-18
 
 What the first run on a real system showed (106 apps).
