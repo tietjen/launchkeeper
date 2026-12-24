@@ -919,8 +919,8 @@ struct UpdateCommand: ParsableCommand {
         `--undo <entry>` brings it back. A Homebrew cask is upgraded by
         `brew upgrade --cask` — the cask's own steps run, no password is
         asked for or passed on (where sudo needs none, a cask's step can
-        still run as administrator), and Homebrew keeps no old version. App Store apps are
-        left to the App Store.
+        still run as administrator), and Homebrew keeps no old version.
+        App Store apps are left to the App Store.
 
         Never touched: apps that are running, apps you do not own,
         installer packages.

@@ -5,6 +5,38 @@ All notable changes to this project are documented here. The format follows
 semantic versioning once 1.0 is reached. Releases up to 0.4.5 were published
 under the former name **btmctl**.
 
+## [0.21.0] — 2026-12-24
+
+Replacing an app with its newer version — verified first.
+
+### Added
+- **`launchkeeper update <app>`** — plans (no download), verifies
+  (`--verify`: download, every check, discard) or replaces (`--apply`)
+  one app. `--undo <entry>` brings the replaced version back.
+- **Sparkle apps:** the installed app is the trust anchor. The download
+  must carry an Ed25519 signature of the key in the installed app
+  (checked before unpacking), hold exactly one app with the same bundle
+  identifier and a newer version, a valid signature, the installed
+  app's designated requirement and team, and be notarized. The new
+  version gets a quarantine mark; the swap is atomic; the old version
+  goes into the quarantine (kind `update`).
+- **Homebrew casks:** `brew fetch --cask`, then `brew upgrade --cask`,
+  run in a fixed environment with standard input closed. The `brew`
+  program and Homebrew's folders must belong to the user and must not be
+  world-writable (group `admin` is accepted — Homebrew's own layout).
+- Refused: App Store apps, running apps, apps of root or other users,
+  installer packages, delta updates, feeds without an update key,
+  launchkeeper's own app.
+- The feed's stated download length is read and bounds the download.
+
+### Notes
+- First real run: Cyberduck 9.5.4 → 9.7.0 with `--verify` and `--apply`
+  held all 21 checks; macOS did not block the swap and the app started
+  normally. `--undo`, disk-image downloads and the Homebrew route have
+  not been run on a real system yet.
+- Not supported: tar archives. Untested: disk images with a licence
+  text or several volumes.
+
 ## [0.20.2] — 2026-12-23
 
 The release of 0.20.1. Its tag exists, but no release was built from it:

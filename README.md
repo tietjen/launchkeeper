@@ -1,4 +1,4 @@
-# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.20.2)
+# launchkeeper — macOS Background Service Inventory + Gated Remediation (V0.21.0)
 
 > Formerly **btmctl** (releases up to v0.5.0 were published under that name). Same core, same
 > guarantees; data moved from `~/Library/Logs/btmctl` and `~/Library/Application Support/btmctl`
@@ -1201,6 +1201,62 @@ private address is not caught.)
 Everything a source answers is shown as one bounded line without control
 characters. `--offline`
 shows beforehand who would be asked. Nothing runs on its own.
+
+### Replacing an app (V0.21)
+
+```
+launchkeeper update <app>                 # plan: local checks + the source's answer, no download
+launchkeeper update <app> --verify        # download, run every check, discard — the app is not touched
+launchkeeper update <app> --apply         # replace the app
+launchkeeper update --undo <entry>        # preview: bring the replaced version back (--apply does it)
+```
+
+`update` replaces ONE app with its newer version, and only after the
+update has been verified. The trust anchor is the app that is already
+installed: what it says about its maker and its update key decides what
+may take its place.
+
+**Sparkle apps.** In this order, each step a line in the output:
+
+1. The installed app is a real bundle at its place (no link), belongs to
+   you, lies in a folder you may change, is not running, and its
+   signature holds.
+2. The feed offers a newer version; feed and download are HTTPS on a
+   public host; the entry is signed and the installed app carries an
+   update key (`SUPublicEDKey`).
+3. The download's bytes carry an Ed25519 signature of that key — checked
+   BEFORE anything is unpacked or mounted.
+4. Unpacked with the system's tools (`ditto`, `hdiutil` read-only, not
+   shown in Finder) in a private folder; it must hold exactly one app.
+5. That app has the same bundle identifier and a newer version, its
+   signature holds (all architectures, nested code, strict), it
+   satisfies the INSTALLED app's designated requirement and team, and
+   Gatekeeper accepts it as notarized.
+6. It gets a quarantine mark, so macOS checks it once more at its first
+   start. Then the two are swapped atomically and the old version moves
+   into the quarantine (`quarantine list`, kind `update`).
+
+`--undo <entry>` swaps the kept version back after checking its seal and
+maker again. Data the new version already converted does not come back.
+
+**Homebrew casks.** `brew fetch --cask <token>`, then
+`brew upgrade --cask <token>` — run by launchkeeper with a fixed
+environment, standard input closed and no way to ask for a password. The
+`brew` that is run must belong to you and must not be writable by
+others; folders writable by the group `admin` are accepted, because that
+is how Homebrew installs itself. The result is judged by reading the
+app's version again. Homebrew keeps no old version, so there is no
+`--undo`. Where `sudo` needs no password, a cask's own step can still
+run as administrator.
+
+**Refused:** App Store apps (left to the App Store), running apps, apps
+of root or another user, installer packages and delta updates, feeds
+without an update key, launchkeeper's own app, a link at the app's
+place. Exit code 2 = refused, 1 = failed.
+
+Limits: tar archives are not supported; disk images that show a licence
+text and images with several volumes are untested; ownership is checked
+at the bundle and its `Contents`, not for every file inside.
 
 ## Offline analysis: `--root` (V0.9.1)
 
